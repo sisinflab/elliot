@@ -11,9 +11,10 @@ import time
 from hyperopt import STATUS_OK
 from pydantic import BaseModel, TypeAdapter
 
-from elliot.namespace import RecommenderConfig
+from elliot.hyperoptimization import get_trainer
+from elliot.namespace import RecommenderConfig, split_metric
 from elliot.result_handler import aggregate_val_folds_results
-from elliot.utils import logging, get_trainer, split_metric, wandb_logger
+from elliot.utils import logging, wandb_logger
 from elliot.utils.registry import model_registry
 
 

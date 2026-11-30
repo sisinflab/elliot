@@ -8,6 +8,7 @@ __version__ = '0.3.1'
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field, model_validator, create_model
 
+from elliot.namespace import split_metric, import_submodules
 from elliot.namespace.common import BaseConfig, build_fields_from_annotations
 from elliot.namespace.data_config import DataConfig
 from elliot.namespace.evaluation_config import EvaluationConfig
@@ -16,7 +17,6 @@ from elliot.namespace.prefiltering_config import PreFilteringConfig
 from elliot.namespace.results_config import ResultsConfig
 from elliot.namespace.splitting_config import SplittingConfig
 from elliot.namespace.wandb_config import WandBConfig
-from elliot.utils import split_metric, import_submodules
 from elliot.utils.enums import DataLoadingStrategy, EvalTarget, SessionStrategy, SplittingStrategy
 from elliot.utils.folder import set_config_folder, parent_dir, path_joiner, path_resolver, file_ext
 from elliot.utils.hydra_config import load_config

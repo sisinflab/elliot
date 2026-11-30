@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 
 from elliot.namespace import ExperimentConfig, DataConfig
+from elliot.dataset import stable_group_order
 from elliot.dataset.modular_loaders import SideInformation
 from elliot.dataset.splitting import Splitter
 from elliot.dataset.prefiltering import PreFilter
@@ -149,6 +150,10 @@ class DataSetLoader:
         if self.data_config.remove_duplicates:
             self._process(self._filter_duplicates)
 
+        # Skip collecting users and items ids if it is not necessary
+        if not self.data_config.side_information:
+            return
+
         users, items = set(), set()
         df = self.dataframe
 
@@ -275,8 +280,7 @@ class DataSetLoader:
             # Each raw source row is a distinct session for its user: number sessions
             # 0, 1, 2, ... per user, in the order they appear in the source file.
             # Under FLAT, a user's rows are instead flattened together into a single
-            # sequence (no sessionId), since a sequential source's rows may equally be
-            # a user's whole history split across multiple lines rather than sessions
+            # sequence (no sessionId)
             data["sessionId"] = data.groupby("userId")["_sourceRow"].transform(
                 lambda s: pd.factorize(s)[0]
             )
@@ -293,12 +297,11 @@ class DataSetLoader:
         if "timestamp" not in data.columns:
             # No real timestamp is available (e.g. "wide" format, or "inline" without a
             # configured timestamp column): fall back to each item's position within its
-            # user's sequence as a synthetic order key, so order-aware splitting strategies
-            # (temporal_hold_out, temporal_leave_n_out) keep working on positional order alone
+            # user's sequence as a synthetic order key
             data["timestamp"] = data.groupby("userId").cumcount()
             self.has_real_timestamps = False
 
-        # Sequential data carries no explicit feedback: always treat it as implicit.
+        # Sequential data carries no explicit feedback: always treat it as implicit
         data["rating"] = 1.0
 
         return data
@@ -327,7 +330,14 @@ class DataSetLoader:
         Perform optional pre-filtering, then optional session segmentation.
         """
         self._intersect_users_items()
-        self._process(self._filter_users_and_items)
+
+        # Without side information the shared universe is exactly the users/items of the
+        # data it was discovered from, so the filter would keep every row: only its index
+        # reset is needed
+        if self.side_information is None:
+            self._process(self._reset_index)
+        else:
+            self._process(self._filter_users_and_items)
 
         # Pre-filtering only applies to a single, not-yet-split dataset
         if self.data_config.strategy == DataLoadingStrategy.DATASET:
@@ -438,6 +448,21 @@ class DataSetLoader:
         df = df[df["userId"].isin(self._users) & df["itemId"].isin(self._items)].reset_index(drop=True)
         return df
 
+    @staticmethod
+    def _reset_index(df: pd.DataFrame) -> pd.DataFrame:
+        """Give a DataFrame a fresh `RangeIndex`, as `_filter_users_and_items` does,
+        skipping the copy when it already has one.
+
+        Args:
+            df (pd.DataFrame): The DataFrame to re-index.
+
+        Returns:
+            pd.DataFrame: The DataFrame, with a `RangeIndex` starting at 0.
+        """
+        if df.index.equals(pd.RangeIndex(len(df))):
+            return df
+        return df.reset_index(drop=True)
+
     def _segment_sessions_by_time_gap(self, df: pd.DataFrame) -> pd.DataFrame:
         """Assign a `sessionId` to each interaction, starting a new session for a user
         whenever the gap since their previous interaction exceeds `SESSION_GAP_SECONDS`.
@@ -449,12 +474,30 @@ class DataSetLoader:
         Returns:
             pd.DataFrame: The same data, with an added `sessionId` column.
         """
-        # Sort chronologically per user, then flag gaps exceeding the inactivity threshold
-        ordered = df.sort_values(["userId", "timestamp"], kind="stable")
-        is_new_session = ordered.groupby("userId")["timestamp"].diff() > self.SESSION_GAP_SECONDS
+        # Order rows chronologically per user (ties in row order), working on local
+        # integer user codes rather than sorting by the (possibly string) ids
+        users, _ = pd.factorize(df["userId"])
+        timestamps = df["timestamp"].to_numpy(dtype=np.float64)
+        order = stable_group_order(users, timestamps)
+        sorted_users, sorted_ts = users[order], timestamps[order]
 
-        # Cumulative sum of new-session flags gives each row its session index
-        session_id = is_new_session.groupby(ordered["userId"]).cumsum()
+        # A new session starts whenever the gap from the user's previous interaction
+        # exceeds the inactivity threshold (never on a user's first interaction)
+        is_new_session = np.zeros(len(order), dtype=bool)
+        is_new_session[1:] = (
+            (sorted_users[1:] == sorted_users[:-1]) &
+            (np.diff(sorted_ts) > self.SESSION_GAP_SECONDS)
+        )
+
+        # Per-user cumulative sum of new-session flags gives each row its session index
+        cumulative = np.cumsum(is_new_session)
+        is_user_start = np.ones(len(order), dtype=bool)
+        is_user_start[1:] = sorted_users[1:] != sorted_users[:-1]
+        starts = np.flatnonzero(is_user_start)
+        offset = np.repeat(cumulative[starts], np.diff(np.append(starts, len(order))))
+
+        session_id = np.empty(len(order), dtype=np.int64)
+        session_id[order] = cumulative - offset
 
         df = df.copy()
         df["sessionId"] = session_id
@@ -471,16 +514,26 @@ class DataSetLoader:
         if "sessionId" not in df.columns:
             return
 
-        session_counts = df.groupby("userId")["sessionId"].nunique()
-        valid_users = session_counts[session_counts >= 2].index
-        dropped = len(session_counts) - len(valid_users)
+        # Count each user's distinct sessions on local integer codes
+        # (missing ids are coded -1 and, as in `groupby`/`nunique`, never counted)
+        users, user_ids = pd.factorize(df["userId"])
+        sessions, session_ids = pd.factorize(df["sessionId"])
+        valid = (users >= 0) & (sessions >= 0)
+
+        width = max(len(session_ids), 1)
+        pairs = np.unique(users[valid].astype(np.int64) * width + sessions[valid])
+        n_sessions = np.bincount(pairs // width, minlength=len(user_ids))
+
+        keep_user = n_sessions >= 2
+        dropped = int((~keep_user).sum())
 
         if dropped:
             self.logger.info(
                 "Dropping users with fewer than two sessions",
                 extra={"context": {"dropped_users": dropped}}
             )
-            self.dataframe = df[df["userId"].isin(valid_users)].reset_index(drop=True)
+            keep_row = (users >= 0) & keep_user[np.maximum(users, 0)]
+            self.dataframe = df[keep_row].reset_index(drop=True)
 
     def build(self) -> Tuple[List[List[DataSet]], List[DataSet]]:
         """Split (if needed) the loaded data and wrap every resulting train/eval pair

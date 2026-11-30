@@ -44,12 +44,7 @@ class APLT(BaseMetric):
         """
         super().__init__(recommendations, config, params, eval_objects)
         self._cutoff = self._evaluation_objects.cutoff
-        pop_cache = getattr(self._evaluation_objects, "pop_cache", None)
-        self._long_tail = (
-            pop_cache.long_tail_set
-            if pop_cache and getattr(pop_cache, "long_tail_set", None) is not None
-            else set(self._evaluation_objects.pop.get_long_tail())
-        )
+        self._long_tail = self._evaluation_objects.pop.long_tail_set
 
     @staticmethod
     def __user_aplt(user_recommendations, cutoff, long_tail):

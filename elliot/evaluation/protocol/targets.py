@@ -4,9 +4,9 @@ import pandas as pd
 import torch
 from functools import cached_property
 from scipy.sparse import csr_matrix
-from torch.nn.utils.rnn import pad_sequence
 
 from elliot.namespace import UserFilterConfig
+from elliot.dataset import map_ids
 from elliot.utils import logging
 from elliot.utils.enums import EvalTarget, SessionStrategy
 from elliot.utils.folder import path_absolute, check_path
@@ -243,12 +243,12 @@ class EvalTargets:
             pd.DataFrame: The mapped interactions.
         """
         df = dataframe[["userId", "itemId", "timestamp"]].copy()
-        df["__u"] = df["userId"].map(self._u_map)
-        df["__i"] = df["itemId"].map(self._i_map)
+        df["__u"] = map_ids(df["userId"], self._u_map)
+        df["__i"] = map_ids(df["itemId"], self._i_map)
         df["__r"] = dataframe["rating"].to_numpy() if "rating" in dataframe.columns else 1.0
         df["__s"] = dataframe["sessionId"].to_numpy() if "sessionId" in dataframe.columns else 0
         df["__e"] = is_eval
-        return df.dropna(subset=["__u", "__i"])
+        return df[(df["__u"].to_numpy() >= 0) & (df["__i"].to_numpy() >= 0)]
 
     def get_eval_context(self, row_indices: Any, max_seq_len: int) -> Tuple[torch.Tensor, torch.Tensor]:
         """Padded context per requested row, plus lengths.
@@ -262,22 +262,23 @@ class EvalTargets:
             Tuple[torch.Tensor, torch.Tensor]: Padded context sequences (shape
                 `(len(row_indices), max_seq_len)`) and their true lengths.
         """
-        seqs, lens = [], []
+        rows = np.asarray(row_indices, dtype=np.int64)
 
-        # Slice each row's most recent context items off the tape
-        for r in row_indices:
-            r = int(r)
-            cut = int(self._cut[r])
-            start = max(int(self._context_start[r]), cut - max_seq_len)
-            seqs.append(torch.tensor(self._flat_items[start:cut], dtype=torch.long))
-            lens.append(cut - start)
-
-        if not seqs:
+        if not rows.size:
             return torch.empty((0, max_seq_len), dtype=torch.long), torch.empty((0,), dtype=torch.long)
 
-        # Pad every context up to the batch's fixed max length
-        padded = pad_sequence(seqs, batch_first=True, padding_value=self._n_items)
-        return padded, torch.tensor(lens, dtype=torch.long)
+        # Each row's most recent context items span [start, cut) on the tape
+        cut = self._cut[rows]
+        start = np.maximum(self._context_start[rows], cut - max_seq_len)
+        lens = cut - start
+
+        # Gather them all at once, right-padded up to the batch's longest context
+        offsets = np.arange(lens.max())
+        valid = offsets < lens[:, None]
+        positions = np.where(valid, start[:, None] + offsets, 0)
+        padded = np.where(valid, self._flat_items[positions], self._n_items)
+
+        return torch.from_numpy(padded), torch.from_numpy(lens)
 
     def get_seen_mask(self, row_indices: Any) -> Tuple[np.ndarray, np.ndarray]:
         """(batch row, item) coordinates of the items already seen right before each

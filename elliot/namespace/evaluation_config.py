@@ -1,10 +1,10 @@
 from typing import Any, Callable, Dict, List, Optional, Literal
 from pydantic import Field, model_validator
 
+from elliot.namespace import import_submodules
 from elliot.namespace.common import BaseConfig
 from elliot.namespace.read_config import TabularReaderConfig
 from elliot.namespace.write_config import TabularWriterConfig
-from elliot.utils import import_submodules
 from elliot.utils.enums import EvalTarget, NegativeSamplingStrategy
 from elliot.utils.folder import path_joiner
 from elliot.utils.registry import metric_registry

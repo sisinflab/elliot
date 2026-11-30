@@ -27,7 +27,6 @@ def build_initialized_evaluator():
     evaluator._initialized = True
     evaluator._data = SimpleNamespace(train_set=SimpleNamespace(dims=(2, 3)))
     evaluator._pop = None
-    evaluator._pop_cache = None
     return evaluator
 
 

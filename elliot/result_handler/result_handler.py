@@ -7,8 +7,7 @@ import numpy as np
 from enum import Enum
 
 from elliot.evaluation.statistical_significance import PairedTTest, WilcoxonTest
-from elliot.namespace import ExperimentConfig, ResultsConfig
-from elliot.utils import split_metric
+from elliot.namespace import ExperimentConfig, ResultsConfig, split_metric
 from elliot.utils.enums import StatTest
 from elliot.utils.write import Writer
 

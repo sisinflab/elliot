@@ -1,8 +1,8 @@
 from typing import List, Tuple, Dict, Optional
 import logging as pylog
 
-from elliot.namespace import EarlyStoppingConfig
-from elliot.utils import logging, split_metric
+from elliot.namespace import EarlyStoppingConfig, split_metric
+from elliot.utils import logging
 
 
 class EarlyStopping:

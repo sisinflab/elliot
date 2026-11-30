@@ -44,12 +44,12 @@ def collect(
     """
     from elliot.recommender.base_recommender import SequentialRecommender
 
-    preds_dict = {}
+    # Per-batch top-k, mapped to public ids once at the end
+    batch_rows, batch_values, batch_items = [], [], []
 
     # The dataloader iterates over its own eval rows: only their owners are scored
     eval_rows = dataloader.dataset.rows
     mask_seen = protocol.mask_seen
-    inverse_mappings = protocol.dataset.get_inverse_mappings()
 
     iter_data = tqdm(
         dataloader,
@@ -89,9 +89,20 @@ def collect(
             mask = None
 
         v, i = _get_top_k(recs, k, mask, eval_items)
-        recs_dict = _get_recs_dict(v, i, rows, inverse_mappings, eval_rows.row_public_ids)
 
-        preds_dict.update(recs_dict)
+        batch_rows.append(rows.numpy())
+        batch_values.append(v)
+        batch_items.append(i)
+
+    _, pr_items = protocol.dataset.get_inverse_mappings()
+    preds_dict = _get_recs_dict(
+        batch_values,
+        batch_items,
+        batch_rows,
+        pr_items,
+        eval_rows.row_public_ids,
+        k
+    )
 
     return CollectedRecs(
         recs=preds_dict,
@@ -129,22 +140,54 @@ def _get_top_k(
 
 
 def _get_recs_dict(
-    values,
-    item_indices,
-    row_indices,
-    inverse_mappings,
-    row_public_ids
-):
+    values: List[np.ndarray],
+    item_indices: List[np.ndarray],
+    row_indices: List[np.ndarray],
+    pr_items: List[Any],
+    row_public_ids: List[Any],
+    k: int
+) -> Dict[Any, List[Tuple[Any, float]]]:
+    """Map every batch's top-k private item indices to public ids, in a single pass.
+
+    Args:
+        values (List[np.ndarray]): Top-k scores per batch, (batch rows x width).
+        item_indices (List[np.ndarray]): Top-k private item indices per batch, same shape.
+        row_indices (List[np.ndarray]): Eval-row indices per batch.
+        pr_items (List[Any]): Public item id per private item index.
+        row_public_ids (List[Any]): Public id per eval row.
+        k (int): Requested number of recommendations per row.
+
+    Returns:
+        Dict[Any, List[Tuple[Any, float]]]: Top-k (public item, score) list per public row id.
+    """
+    if not row_indices:
+        return {}
+
+    # Batches can be narrower than k (fewer candidates than k): pad them with masked slots
+    width = max(min(k, v.shape[1]) for v in values)
+    values = np.concatenate([_pad_columns(v, width, -np.inf) for v in values])
+    item_indices = np.concatenate([_pad_columns(i, width, 0) for i in item_indices])
+    row_indices = np.concatenate(row_indices)
+
     if not item_indices.size:
         return {}
-    _, pr_items = inverse_mappings
-    mapped_items = np.array(pr_items)[item_indices]
+
+    # The (possibly huge) inverse mapping is turned into an array once, not per batch
+    mapped_items = np.asarray(pr_items, dtype=object)[item_indices]
+
     # A row with fewer than k valid items gets masked slots (seen items, -1 candidate
     # padding mapped to the last item) in its top-k: drop them
+    valid = values != -np.inf
     mat = [
-        [(item, v) for item, v in zip(items, val) if v != -np.inf]
-        for items, val in zip(mapped_items, values)
+        [(item, v) for item, v, ok in zip(items, val, oks) if ok]
+        for items, val, oks in zip(mapped_items.tolist(), values.tolist(), valid.tolist())
     ]
-    row_keys = [row_public_ids[r] for r in row_indices]
-    proc_batch = dict(zip(row_keys, mat))
-    return proc_batch
+    row_keys = [row_public_ids[r] for r in row_indices.tolist()]
+    return dict(zip(row_keys, mat))
+
+
+def _pad_columns(array: np.ndarray, width: int, fill: Any) -> np.ndarray:
+    """Right-pad the columns of a 2D `array` up to `width` with `fill`."""
+    if array.shape[1] >= width:
+        return array
+    return np.pad(array, ((0, 0), (0, width - array.shape[1])), constant_values=fill)

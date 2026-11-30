@@ -86,26 +86,60 @@ def _empty_result(
     )
 
 
-def compute_accelerated_metrics(
+@dataclass(frozen=True)
+class AcceleratedInputs:
+    """Per-user relevance of the recommendations, built once up to `max_cutoff` and
+    sliced for every smaller cutoff (a cutoff's top-k is a prefix of the longer one).
+
+    Attributes:
+        users (List[Any]): Users with at least one relevant test item, in row order.
+        gains (torch.Tensor): (users x max_cutoff) relevance gain of each recommended
+            item (0 for non-relevant items and for padding past a short list).
+        ideal_gains (torch.Tensor): (users x max_cutoff) relevant gains sorted in
+            decreasing order, 0-padded.
+        rel_count (torch.Tensor): Number of relevant test items per user.
+        max_cutoff (int): Width of `gains` and `ideal_gains`.
+        relevance_threshold (float): Threshold the gains were computed with.
+        device (torch.device): Device holding the tensors.
+    """
+    users: List[Any]
+    gains: torch.Tensor
+    ideal_gains: torch.Tensor
+    rel_count: torch.Tensor
+    max_cutoff: int
+    relevance_threshold: float
+    device: torch.device
+
+
+def prepare_accelerated_inputs(
     recommendations: Dict[Any, List[tuple]],
     test_data: Dict[Any, Dict[Any, float]],
-    cutoff: int,
+    max_cutoff: int,
     relevance_threshold: float,
-    metric_names: Iterable[str],
     device: Optional[str] = None,
-    return_user_metrics: bool = False,
-) -> AcceleratedMetricsResult:
-    if cutoff <= 0:
+) -> AcceleratedInputs:
+    """Build the relevance tensors of `recommendations` up to `max_cutoff`, so that
+    `compute_accelerated_metrics` can evaluate every cutoff <= `max_cutoff` on them.
+
+    Args:
+        recommendations (Dict[Any, List[tuple]]): Ranked (item, score) list per user.
+        test_data (Dict[Any, Dict[Any, float]]): {item: rating} ground truth per user.
+        max_cutoff (int): Largest cutoff the inputs will be evaluated at.
+        relevance_threshold (float): Minimum rating for a test item to be relevant.
+        device (str, optional): Device for the tensors. Defaults to the best available.
+
+    Returns:
+        AcceleratedInputs: The prepared inputs.
+    """
+    if max_cutoff <= 0:
         raise ValueError("Accelerated metrics require cutoff > 0.")
 
-    metrics = _ensure_supported(metric_names)
     target_device = _resolve_device(device)
     dtype = torch.float32 if target_device.type in {"cuda", "mps"} else torch.float64
 
     active_users = []
-    hits_rows = []
-    gains_rows = []
-    ideal_rows = []
+    flat_gains = []
+    flat_ideal = []
     rel_counts = []
 
     for user, user_recs in recommendations.items():
@@ -121,33 +155,86 @@ def compute_accelerated_metrics(
         if not rel_gains:
             continue
 
-        rec_items = [item for item, _ in user_recs[:cutoff]]
-        hit_row = [1.0 if item in rel_gains else 0.0 for item in rec_items]
-        gain_row = [rel_gains.get(item, 0.0) for item in rec_items]
+        # Gains are >= 1 for relevant items, so hits are recovered as `gains > 0`
+        top = user_recs[:max_cutoff]
+        flat_gains.extend([rel_gains.get(item, 0.0) for item, _ in top])
+        if len(top) < max_cutoff:
+            flat_gains.extend([0.0] * (max_cutoff - len(top)))
 
-        if len(rec_items) < cutoff:
-            pad = cutoff - len(rec_items)
-            hit_row.extend([0.0] * pad)
-            gain_row.extend([0.0] * pad)
-
-        ideal = sorted(rel_gains.values(), reverse=True)[:cutoff]
-        if len(ideal) < cutoff:
-            ideal.extend([0.0] * (cutoff - len(ideal)))
+        ideal = sorted(rel_gains.values(), reverse=True)[:max_cutoff]
+        flat_ideal.extend(ideal)
+        if len(ideal) < max_cutoff:
+            flat_ideal.extend([0.0] * (max_cutoff - len(ideal)))
 
         active_users.append(user)
-        hits_rows.append(hit_row)
-        gains_rows.append(gain_row)
-        ideal_rows.append(ideal)
         rel_counts.append(float(len(rel_gains)))
+
+    # Flat lists convert far faster than nested ones
+    n_users = len(active_users)
+    return AcceleratedInputs(
+        users=active_users,
+        gains=torch.tensor(flat_gains, dtype=dtype).view(n_users, max_cutoff).to(target_device),
+        ideal_gains=torch.tensor(flat_ideal, dtype=dtype).view(n_users, max_cutoff).to(target_device),
+        rel_count=torch.tensor(rel_counts, dtype=dtype).to(target_device),
+        max_cutoff=max_cutoff,
+        relevance_threshold=relevance_threshold,
+        device=target_device,
+    )
+
+
+def compute_accelerated_metrics(
+    recommendations: Dict[Any, List[tuple]],
+    test_data: Dict[Any, Dict[Any, float]],
+    cutoff: int,
+    relevance_threshold: float,
+    metric_names: Iterable[str],
+    device: Optional[str] = None,
+    return_user_metrics: bool = False,
+    prepared: Optional[AcceleratedInputs] = None,
+) -> AcceleratedMetricsResult:
+    """Compute the supported metrics at `cutoff`, on GPU/MPS when available.
+
+    Args:
+        recommendations (Dict[Any, List[tuple]]): Ranked (item, score) list per user.
+        test_data (Dict[Any, Dict[Any, float]]): {item: rating} ground truth per user.
+        cutoff (int): Metric cutoff.
+        relevance_threshold (float): Minimum rating for a test item to be relevant.
+        metric_names (Iterable[str]): Metrics to compute.
+        device (str, optional): Device to compute on. Defaults to the best available.
+        return_user_metrics (bool): Whether to also return per-user values. Defaults to False.
+        prepared (AcceleratedInputs, optional): Inputs already built from these
+            `recommendations` and `test_data` (see `prepare_accelerated_inputs`), reused
+            when they cover `cutoff` with the same threshold. Defaults to None.
+
+    Returns:
+        AcceleratedMetricsResult: The metric values.
+    """
+    if cutoff <= 0:
+        raise ValueError("Accelerated metrics require cutoff > 0.")
+
+    metrics = _ensure_supported(metric_names)
+
+    if (
+        prepared is None
+        or prepared.max_cutoff < cutoff
+        or prepared.relevance_threshold != relevance_threshold
+    ):
+        prepared = prepare_accelerated_inputs(
+            recommendations, test_data, cutoff, relevance_threshold, device
+        )
+
+    target_device = prepared.device
+    active_users = prepared.users
 
     if not active_users:
         return _empty_result(metrics, active_users, target_device, return_user_metrics)
 
     with torch.inference_mode():
-        hits = torch.tensor(hits_rows, dtype=dtype, device=target_device)
-        gains = torch.tensor(gains_rows, dtype=dtype, device=target_device)
-        ideal_gains = torch.tensor(ideal_rows, dtype=dtype, device=target_device)
-        rel_count = torch.tensor(rel_counts, dtype=dtype, device=target_device)
+        gains = prepared.gains[:, :cutoff]
+        ideal_gains = prepared.ideal_gains[:, :cutoff]
+        rel_count = prepared.rel_count
+        dtype = gains.dtype
+        hits = (gains > 0).to(dtype)
 
         ranks = torch.arange(1, cutoff + 1, dtype=dtype, device=target_device)
         discounts = 1.0 / torch.log2(torch.arange(2, cutoff + 2, dtype=dtype, device=target_device))

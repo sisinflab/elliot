@@ -1,4 +1,6 @@
-from typing import Any, Dict, List, Optional, Tuple, Union, TYPE_CHECKING
+from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
+from functools import partial
+import numpy as np
 import pandas as pd
 import logging as pylog
 
@@ -23,9 +25,7 @@ class DataSet:
 
     Args:
         config (ExperimentConfig): Experiment configuration object.
-        train_data (Union[pd.DataFrame, Interactions]): Train interactions, either as a raw
-            DataFrame (built fresh) or an already-built `Interactions` (shared, e.g.
-            across validation folds of the same test fold).
+        train_data (pd.DataFrame): Train interactions.
         eval_data (pd.DataFrame): Eval (test/validation) interactions.
         side_info (SideInformation, optional): Shared, centrally-cached side-information handle.
             Defaults to None.
@@ -71,33 +71,28 @@ class DataSet:
 
         self.fold_index = fold_index
 
-        # Discover this fold's (user, item) domain from the raw train DataFrame
-        self._users = (
-            train_data["userId"]
-            .drop_duplicates()
-            .sort_values()
-            .tolist()
-        )
-        self._items = (
-            train_data["itemId"]
-            .drop_duplicates()
-            .sort_values()
-            .tolist()
-        )
+        # Discover this fold's (user, item) domain from the raw train DataFrame: the
+        # sorted distinct ids, whose positions are the private ids, along with the
+        # private id of every train row (both from a single pass over each column)
+        user_index, train_users = self._discover_domain(train_data["userId"])
+        item_index, train_items = self._discover_domain(train_data["itemId"])
+        self._users = user_index.tolist()
+        self._items = item_index.tolist()
 
         # Assign each public user/item id a private, 0-based index
         self._p_users = list(range(len(self._users)))
         self._p_items = list(range(len(self._items)))
 
-        self._u_map = {user: k for k, user in zip(self._p_users, self._users)}
-        self._i_map = {item: k for k, item in zip(self._p_items, self._items)}
+        self._u_map = dict(zip(self._users, self._p_users))
+        self._i_map = dict(zip(self._items, self._p_items))
 
         # Build the train view from raw data
         self.train_set = Interactions(
             dataframe=train_data,
             name="train",
             mappings=self.get_mappings(),
-            inv_mappings=self.get_inverse_mappings()
+            inv_mappings=self.get_inverse_mappings(),
+            row_codes=(train_users, train_items)
         )
 
         num_users, num_items = self.train_set.dims
@@ -112,11 +107,24 @@ class DataSet:
             f"Sparsity:\t{sparsity}"
         )
 
-        # Log each loader's user/item coverage against this fold's train domain
+        # Build the eval view, sharing this fold's (user, item) mappings with train
+        # (eval ids absent from the train domain, i.e. cold, get -1)
+        self.eval_set = Interactions(
+            dataframe=eval_data,
+            name=self._evaluation_set,
+            mappings=self.get_mappings(),
+            inv_mappings=self.get_inverse_mappings(),
+            row_codes=(
+                user_index.get_indexer(eval_data["userId"]),
+                item_index.get_indexer(eval_data["itemId"])
+            )
+        )
+
         if side_info is not None:
+            # Log each loader's user/item coverage against this fold's train domain
             for name, loader in side_info.items():
                 mapped_users, mapped_items = loader.get_mapped()
-                missing_users = len(set(self.train_set.get_dict().keys()) - set(mapped_users))
+                missing_users = len(set(self._u_map.keys()) - set(mapped_users))
                 missing_items = len(set(self._i_map.keys()) - set(mapped_items))
                 self.logger.info(
                     "Side information aligned",
@@ -127,22 +135,13 @@ class DataSet:
                             "items_in_side": len(mapped_items),
                             "missing_users_vs_train": missing_users,
                             "missing_items_vs_train": missing_items,
-                            "alignment_mode": getattr(loader, "alignment", None),
-                            "materialization": getattr(loader, "materialization", None),
+                            "alignment_mode": loader.alignment,
+                            "materialization": loader.materialization,
                         }
                     },
                 )
 
-        # Build the eval view, sharing this fold's (user, item) mappings with train
-        self.eval_set = Interactions(
-            dataframe=eval_data,
-            name=self._evaluation_set,
-            mappings=self.get_mappings(),
-            inv_mappings=self.get_inverse_mappings()
-        )
-
-        # Build the fold's private view of the (shared) side information
-        if side_info is not None:
+            # Build the fold's private view of the (shared) side information
             self.side_info = FoldSideInfo(
                 side_info=side_info,
                 mappings=self.get_mappings(),
@@ -150,12 +149,30 @@ class DataSet:
             )
 
         # Build the ordered, per-user/session view of train for sequential models
+        train_set = self.train_set
         self.train_sessions = Sessions(
-            dataframe=self.train_set.dataframe,
+            dataframe=train_set.dataframe,
             name="train",
             mappings=self.get_mappings(),
-            sparse=self.train_set.sparse_ratings
+            sparse=partial(getattr, train_set, "sparse_ratings"),
+            row_codes=train_set.row_codes
         )
+
+    @staticmethod
+    def _discover_domain(column: pd.Series) -> Tuple[pd.Index, np.ndarray]:
+        """Collect a column's distinct ids, sorted, together with the position of every
+        row's id in it (its private id), from a single factorization of the column
+        (which never holds missing values: `DataSetLoader` drops them on load).
+
+        Args:
+            column (pd.Series): The train `userId` or `itemId` column.
+
+        Returns:
+            Tuple[pd.Index, np.ndarray]: The sorted distinct ids, and the int64
+                private id of every row.
+        """
+        codes, uniques = pd.factorize(column, sort=True)
+        return pd.Index(uniques), codes.astype(np.int64, copy=False)
 
     @property
     def evaluation_set(self) -> str:

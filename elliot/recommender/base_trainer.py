@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sized
 from tqdm import tqdm
 
-from elliot.namespace import RecommenderConfig, ExperimentConfig
+from elliot.namespace import RecommenderConfig, ExperimentConfig, split_metric
 from elliot.dataset import DataSet
 from elliot.evaluation.evaluator import Evaluator
 from elliot.evaluation.protocol import collect
@@ -18,7 +18,7 @@ from elliot.recommender.early_stopping import EarlyStopping
 
 from elliot.utils.read import Reader
 from elliot.utils.write import Writer
-from elliot.utils import logging, split_metric
+from elliot.utils import logging, paused_gc
 
 
 class AbstractTrainer(ABC):
@@ -176,8 +176,11 @@ class AbstractTrainer(ABC):
         )
         k = self.evaluator.get_needed_recommendations()
 
-        collected = collect(self.model, dataloader, dataset.protocol, k)
-        result_dict = self.evaluator.eval(collected, dataset, evaluation_set)
+        # Recs, ground truth and metric inputs are millions of small objects: pause the
+        # cyclic GC while building them, or its full collections dominate eval time
+        with paused_gc():
+            collected = collect(self.model, dataloader, dataset.protocol, k)
+            result_dict = self.evaluator.eval(collected, dataset, evaluation_set)
 
         if self.model_config.meta.save_recs:
             self.logger.info(f"Writing recommendations at: {self.config.path_output_rec_result}")

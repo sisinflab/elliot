@@ -169,6 +169,9 @@ class FoldSideInfo:
         Returns:
             Any: The payload, remapped into this fold's private-id view (or
                 untouched, if its entity axis is `EntityAxis.NONE`).
+
+        Raises:
+            TypeError: If a user/item-indexed payload has no remapping for its type.
         """
         axis = self._side_info[name].entity_axis.get(key, EntityAxis.NONE)
 
@@ -189,4 +192,7 @@ class FoldSideInfo:
         if isinstance(payload, GraphPayload):
             return remap_graph_payload(payload, mapping)
 
-        return payload
+        raise TypeError(
+            f"Payload '{key}' of loader '{name}' is declared {axis.name}-indexed, but its "
+            f"type {type(payload).__name__} has no private-view remapping."
+        )

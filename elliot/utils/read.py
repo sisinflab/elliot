@@ -65,15 +65,13 @@ class Reader:
             # Determine header row index for pandas
             header_row = 0 if header else None
 
-            data = cast(
-                pd.DataFrame,
-                pd.read_csv(
-                    path,
-                    sep=sep,
-                    header=header_row,
-                    encoding=encoding,
-                    **(pandas_kwargs or {})
-                )
+            data = self._read_csv_typed(
+                path,
+                sep=sep,
+                header=header_row,
+                encoding=encoding,
+                parse_dtypes=self._parse_dtypes(header, columns, datatypes),
+                pandas_kwargs=pandas_kwargs
             )
         except pd.errors.EmptyDataError:
             self.logger.warning(
@@ -142,6 +140,70 @@ class Reader:
             df = callback_fn(df, **kwargs)
 
         return df
+
+    @staticmethod
+    def _parse_dtypes(
+        header: bool,
+        columns: Optional[List[Union[str, int]]],
+        datatypes: Dict[Union[str, int], str]
+    ) -> Dict[Union[str, int], str]:
+        """Translate the requested `datatypes` into the `dtype` mapping `pandas.read_csv`
+        can apply while parsing, keyed the way the parser names the file's columns.
+        Parsing straight into the requested dtype avoids inferring a column's type first
+        and converting it afterwards (e.g. millions of ids parsed as integers, then
+        turned into strings), and keeps the raw text of string columns (e.g. `"001"`).
+
+        Only name-based column selections are translated; positional ones are left
+        to the conversion applied after reading.
+
+        Args:
+            header (bool): Whether the input file contains a header row.
+            columns (List[Union[str, int]], optional): The requested columns.
+            datatypes (Dict[Union[str, int], str]): The requested column dtypes.
+
+        Returns:
+            Dict[Union[str, int], str]: The `read_csv` dtype mapping (possibly empty).
+        """
+        if not datatypes or not columns or any(isinstance(c, int) for c in columns):
+            return {}
+
+        # With a header the parser names columns as the file does; without one, the
+        # requested names are assigned to the file's columns in order, after reading
+        if header:
+            return {c: d for c, d in datatypes.items() if c in columns}
+        return {i: datatypes[c] for i, c in enumerate(columns) if c in datatypes}
+
+    @staticmethod
+    def _read_csv_typed(
+        path: str,
+        parse_dtypes: Dict[Union[str, int], str],
+        pandas_kwargs: Optional[Dict[str, Any]] = None,
+        **read_kwargs: Any
+    ) -> pd.DataFrame:
+        """Read a file with `pandas.read_csv`, parsing its columns straight into
+        `parse_dtypes` when possible. If they can't be applied while parsing (or the
+        caller passes its own `dtype` in `pandas_kwargs`), the file is read with
+        inferred dtypes instead, leaving the conversion to the caller.
+
+        Args:
+            path (str): Path to the file.
+            parse_dtypes (Dict[Union[str, int], str]): The `read_csv` dtype mapping.
+            pandas_kwargs (Dict[str, Any], optional): Extra `read_csv` keyword arguments.
+            **read_kwargs (Any): Base `read_csv` keyword arguments (sep, header, ...).
+
+        Returns:
+            pd.DataFrame: The parsed data.
+        """
+        pandas_kwargs = pandas_kwargs or {}
+
+        if parse_dtypes and "dtype" not in pandas_kwargs:
+            try:
+                return cast(pd.DataFrame, pd.read_csv(path, dtype=parse_dtypes, **read_kwargs, **pandas_kwargs))
+            except (ValueError, TypeError):
+                # E.g. a value not castable to the requested dtype: fall back to inference
+                pass
+
+        return cast(pd.DataFrame, pd.read_csv(path, **read_kwargs, **pandas_kwargs))
 
     def read_sequence_tabular(
         self,

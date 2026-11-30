@@ -18,7 +18,7 @@ from elliot.namespace import build_namespace, ExperimentConfig
 from elliot.hyperoptimization import run_hyperopt, run_single, run_proxy, run_evaluation, requires_hyperopt
 from elliot.result_handler import ResultHandler, attach_test_fold_stats
 from elliot.utils import logging as logging_project
-from elliot.utils import set_device
+from elliot.utils.device import set_device
 from elliot.utils import wandb_logger
 from elliot.utils.callback import CallbackManager
 from elliot.utils.registry import callback_registry, model_registry

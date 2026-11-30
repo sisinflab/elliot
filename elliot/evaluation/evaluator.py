@@ -30,10 +30,15 @@ from elliot.dataset import DataSet
 from elliot.evaluation.metrics import StatisticalMetric
 from elliot.evaluation.popularity_utils import Popularity
 from elliot.evaluation.relevance import Relevance
-from elliot.evaluation.accelerated_metrics import compute_accelerated_metrics, is_supported_metric
+from elliot.evaluation.accelerated_metrics import (
+    compute_accelerated_metrics,
+    is_supported_metric,
+    prepare_accelerated_inputs
+)
 from elliot.evaluation.metrics.base_metric import BaseMetric
 from elliot.namespace import RecommenderConfig, ExperimentConfig, EvaluationConfig
-from elliot.utils import logging, get_device
+from elliot.utils import logging
+from elliot.utils.device import get_device
 from elliot.utils.registry import metric_registry
 
 
@@ -89,7 +94,6 @@ class Evaluator(object):
     def _init_state(self, dataset):
         self._data = dataset
         self._pop = Popularity(dataset)
-        self._pop_cache = self._build_popularity_cache()
         self._initialized = True
 
     def eval(self, collected, dataset: DataSet, label="test"):
@@ -108,12 +112,28 @@ class Evaluator(object):
 
         eval_obj = self._build_eval_object(eval_data)
 
+        # Accelerated metrics read relevance tensors built once, at the largest
+        # cutoff, and sliced for every cutoff
+        accel_inputs = None
+        if eval_obj is not None and self._accelerate and any(map(is_supported_metric, self._metrics)):
+            try:
+                accel_inputs = prepare_accelerated_inputs(
+                    recommendations=recommendations,
+                    test_data=eval_data,
+                    max_cutoff=max(self._k),
+                    relevance_threshold=self._rel_threshold,
+                    device=self._accelerate_device or str(get_device()),
+                )
+            except Exception:
+                # Left to `_process_eval_data`, which logs it and falls back to legacy
+                pass
+
         result_dict = {}
         for k in self._k:
             if eval_obj is not None:
                 eval_obj.cutoff = k
             results, statistical_results = self._process_eval_data(
-                recommendations, eval_data, eval_obj, label
+                recommendations, eval_data, eval_obj, label, accel_inputs
             )
             result_dict[k] = {
                 f"{label}_results": results,
@@ -131,50 +151,12 @@ class Evaluator(object):
         result_dict = {0: {"results": {'MSE': eval_results}, "statistical_results": []}}
         return result_dict
 
-    def _build_popularity_cache(self):
-        train_dict = self._data.train_set.get_dict()
-        item_count = {}
-        for user_hist in train_dict.values():
-            for item in user_hist.keys():
-                item_count[item] = item_count.get(item, 0) + 1
-
-        num_users = len(train_dict)
-        item_novelty_epc = {}
-        item_novelty_efd = {}
-        max_nov_efd = 0.0
-
-        if item_count:
-            if num_users > 0:
-                item_novelty_epc = {item: 1.0 - (count / num_users) for item, count in item_count.items()}
-            norm = float(sum(item_count.values()))
-            if norm > 0:
-                min_count = min(item_count.values())
-                max_nov_efd = -math.log2(min_count / norm)
-                item_novelty_efd = {
-                    item: -math.log2(count / norm)
-                    for item, count in item_count.items()
-                }
-
-        short_head = set(self._pop.get_short_head())
-        long_tail = set(self._pop.get_long_tail())
-
-        return SimpleNamespace(
-            item_count=item_count,
-            item_novelty_epc=item_novelty_epc,
-            item_novelty_efd=item_novelty_efd,
-            max_nov_efd=max_nov_efd,
-            short_head_set=short_head,
-            long_tail_set=long_tail,
-            pop_items=self._pop.get_pop_items(),
-        )
-
     def _build_eval_object(self, eval_data):
         if not eval_data:
             return None
         return SimpleNamespace(
             relevance=Relevance(eval_data, self._rel_threshold),
             pop=self._pop,
-            pop_cache=self._pop_cache,
             num_items=self._data.train_set.dims[1],
             train_data=self._data.train_set,
             additional_metrics=self._complex_metrics,
@@ -194,7 +176,7 @@ class Evaluator(object):
 
         return {owner: float(np.mean(values)) for owner, values in grouped.items()}
 
-    def _process_eval_data(self, recommendations, eval_data, eval_obj, label):
+    def _process_eval_data(self, recommendations, eval_data, eval_obj, label, accel_inputs=None):
         if (not eval_data) or (not eval_obj):
             return None, None
 
@@ -228,6 +210,7 @@ class Evaluator(object):
                         metric_names=accelerated_metric_names,
                         device=self._accelerate_device or str(get_device()),
                         return_user_metrics=bool(self._paired_ttest) or multi_row,
+                        prepared=accel_inputs,
                     )
 
                     if multi_row:

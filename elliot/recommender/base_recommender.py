@@ -14,7 +14,8 @@ from elliot.dataset.samplers import CombinedDataLoader
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.init import zeros_init
 from elliot.recommender.layers import SparseAdjacency
-from elliot.utils import get_device, logging
+from elliot.utils import logging
+from elliot.utils.device import get_device
 from elliot.utils.enums import ModelType, SamplerType
 from elliot.utils.registry import sampler_registry
 from elliot.utils.read import Reader

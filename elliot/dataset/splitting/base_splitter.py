@@ -1,9 +1,10 @@
-from typing import Callable, List, Tuple, Union
+from typing import Callable, List, Optional, Tuple, Union
 import pandas as pd
 import numpy as np
 import math
 
 from elliot.namespace import SplittingConfig, SplittingSingleConfig, check_range
+from elliot.dataset import rank_within_groups, stable_group_order
 from elliot.utils.enums import SplittingStrategy
 from elliot.utils.write import Writer
 from elliot.utils import logging as elog
@@ -83,6 +84,11 @@ class Splitter:
         self.splitting_config = splitting_config
         self.has_real_timestamps = has_real_timestamps
 
+        # Per-`handle_hierarchy` state: (data being split, its cached user
+        # factorizations), and the test masks produced while splitting it
+        self._factorized: Optional[Tuple[pd.DataFrame, dict]] = None
+        self._split_masks: list = []
+
         np.random.seed(random_seed)
 
     def process_splitting(
@@ -155,6 +161,11 @@ class Splitter:
         use_sessions = "sessionId" in data.columns
         working = self._build_session_proxy(data) if use_sessions else data
 
+        # Factorizations of `working`'s users, shared by every step of this split, and
+        # the test masks it produces (see `_split_tracked`), reused for the holdout stats
+        self._factorized = (working, {})
+        self._split_masks = []
+
         match cfg.strategy:
             case SplittingStrategy.FIXED_TS:
                 if not self.has_real_timestamps:
@@ -184,7 +195,8 @@ class Splitter:
                         cfg.test_ratio
                     )
                 else:
-                    self._check_leave_n_out_range(working, cfg.leave_n_out)
+                    n = self._count_users(working)
+                    self._check_leave_n_out_range(working, cfg.leave_n_out, n)
                     tuple_list = self.splitting_temporal_leave_n_out(
                         working,
                         cfg.leave_n_out
@@ -198,7 +210,8 @@ class Splitter:
                         cfg.test_ratio
                     )
                 else:
-                    self._check_leave_n_out_range(working, cfg.leave_n_out)
+                    n = self._count_users(working, sort=True)
+                    self._check_leave_n_out_range(working, cfg.leave_n_out, n)
                     tuple_list = self.splitting_random_subsampling_k_folds_leave_n_out(
                         working,
                         1,
@@ -213,7 +226,8 @@ class Splitter:
                         cfg.test_ratio
                     )
                 else:
-                    self._check_leave_n_out_range(working, cfg.leave_n_out)
+                    n = self._count_users(working, sort=True)
+                    self._check_leave_n_out_range(working, cfg.leave_n_out, n)
                     tuple_list = self.splitting_random_subsampling_k_folds_leave_n_out(
                         working,
                         cfg.folds,
@@ -224,25 +238,53 @@ class Splitter:
                 tuple_list = self.splitting_k_folds(working, cfg.folds)
 
         if use_sessions:
-            tuple_list = [self._expand_sessions(data, train_p, test_p) for train_p, test_p in tuple_list]
+            tuple_list = [
+                self._expand_sessions(data, test_p)
+                for _, test_p in tuple_list
+            ]
 
-        for _, test in tuple_list:
-            self._log_holdout_stats(test)
+        masks = (
+            self._split_masks 
+            if not use_sessions and len(self._split_masks) == len(tuple_list) 
+            else None
+        )
+        for k, (_, test) in enumerate(tuple_list):
+            self._log_holdout_stats(
+                test, 
+                working if masks is not None else None, 
+                masks[k] if masks is not None else None
+            )
 
+        self._factorized, self._split_masks = None, []
         return tuple_list
 
-    def _log_holdout_stats(self, test: pd.DataFrame):
+    def _log_holdout_stats(
+        self,
+        test: pd.DataFrame,
+        source: Optional[pd.DataFrame] = None,
+        mask: Optional[Union[np.ndarray, pd.Series]] = None
+    ):
         """Log the holdout's number of users, average length per user and time span.
 
         Args:
             test (pd.DataFrame): The holdout side of a split.
+            source (pd.DataFrame, optional): The data `test` was split from, whose users
+                are already factorized (see `_factorize_users`). Defaults to None.
+            mask (Union[np.ndarray, pd.Series], optional): The boolean mask selecting
+                `test` out of `source`. Defaults to None.
         """
-        holdout_len = test.groupby("userId").size()
+        if source is not None and mask is not None:
+            # Count from the source's codes, instead of hashing the holdout's ids again
+            codes, n_codes = self._factorize_users(source)
+            codes = codes[np.asarray(mask, dtype=bool)]
+            n_users = int(np.count_nonzero(np.bincount(codes, minlength=n_codes)))
+        else:
+            n_users = test["userId"].nunique()
         self.logger.info(
             "Holdout statistics",
             extra={"context": {
-                "users": int(holdout_len.size),
-                "avg_holdout_len": float(holdout_len.mean()) if holdout_len.size else 0.0,
+                "users": int(n_users),
+                "avg_holdout_len": float(len(test) / n_users) if n_users else 0.0,
                 "time_span": float(test["timestamp"].max() - test["timestamp"].min()) if len(test) else 0.0
             }}
         )
@@ -265,7 +307,6 @@ class Splitter:
     @staticmethod
     def _expand_sessions(
         data: pd.DataFrame,
-        train_proxy: pd.DataFrame,
         test_proxy: pd.DataFrame
     ) -> Tuple[pd.DataFrame, pd.DataFrame]:
         """Map a (train, test) split computed at session granularity back onto the
@@ -273,20 +314,22 @@ class Splitter:
 
         Args:
             data (pd.DataFrame): The original interaction-level data.
-            train_proxy (pd.DataFrame): Session-level rows assigned to train.
             test_proxy (pd.DataFrame): Session-level rows assigned to test.
 
         Returns:
             Tuple[pd.DataFrame, pd.DataFrame]: The (train, test) interaction-level data.
         """
-        test_keys = set(
-            zip(test_proxy["userId"], test_proxy["sessionId"])
-        )
-        row_keys = pd.Series(
-            list(zip(data["userId"], data["sessionId"])),
-            index=data.index
-        )
-        is_test = row_keys.isin(test_keys)
+        # Encode every (userId, sessionId) pair as a single integer key, through codes
+        # shared by the data and the (session-level) test proxy, built from the data itself
+        users, user_ids = pd.factorize(data["userId"])
+        sessions, session_ids = pd.factorize(data["sessionId"])
+        test_users = pd.Index(user_ids).get_indexer(test_proxy["userId"])
+        test_sessions = pd.Index(session_ids).get_indexer(test_proxy["sessionId"])
+
+        width = max(len(session_ids), 1)
+        test_keys = test_users.astype(np.int64) * width + test_sessions
+        row_keys = users.astype(np.int64) * width + sessions
+        is_test = np.isin(row_keys, test_keys)
 
         test = data[is_test].reset_index(drop=True)
         train = data[~is_test].reset_index(drop=True)
@@ -306,13 +349,13 @@ class Splitter:
         Returns:
             List[Tuple[pd.DataFrame, pd.DataFrame]]: A list containing one (train, test) tuple.
         """
-        user_size = d.groupby('userId').size()
-        user_threshold = np.floor(user_size * (1 - ratio)).astype(int)
+        codes, _ = self._factorize_users(d)
+        user_threshold = np.floor(np.bincount(codes) * (1 - ratio)).astype(int)
 
-        rank = d.groupby('userId')['timestamp'].rank(method='first', ascending=True)
-        mask = rank > d['userId'].map(user_threshold)
+        rank = rank_within_groups(codes, d['timestamp'].to_numpy())
+        mask = rank > user_threshold[codes]
 
-        return self._split_with_mask(d, mask)
+        return self._split_tracked(d, mask)
 
     def splitting_temporal_leave_n_out(
         self,
@@ -334,11 +377,13 @@ class Splitter:
         """
         # Ascending rank with method='first' ranks ties in row order, so the top n
         # ranks are exactly the last n events of the user's time-ordered sequence
-        user_size = d.groupby('userId')['timestamp'].transform('size')
-        rank = d.groupby('userId')['timestamp'].rank(method='first', ascending=True)
+        codes, _ = self._factorize_users(d)
+        user_size = np.bincount(codes)[codes]
+        
+        rank = rank_within_groups(codes, d['timestamp'].to_numpy())
         mask = rank > user_size - n
 
-        return self._split_with_mask(d, mask)
+        return self._split_tracked(d, mask)
 
     def splitting_passed_timestamp(
         self,
@@ -356,7 +401,7 @@ class Splitter:
         """
         mask = d['timestamp'] >= timestamp
 
-        return self._split_with_mask(d, mask)
+        return self._split_tracked(d, mask)
 
     def splitting_best_timestamp(
         self,
@@ -378,22 +423,31 @@ class Splitter:
             ValueError: If no valid timestamp is found for the split.
         """
         all_timestamps = np.sort(d["timestamp"].unique())
-        counter_array = np.zeros(len(all_timestamps), dtype=np.uint32)
 
-        user_groups = d.groupby("userId")
+        # Every user's timestamps, sorted, laid out contiguously user after user
+        codes, _ = self._factorize_users(d)
+        timestamps = d["timestamp"].to_numpy()
+        sorted_ts = timestamps[stable_group_order(codes, timestamps)]
+        sizes = np.bincount(codes)
+        starts = np.concatenate(([0], np.cumsum(sizes)[:-1]))
 
-        for _, group in user_groups:
-            user_ts = np.sort(group["timestamp"].to_numpy())
-            n = len(user_ts)
-            if n < (min_below + min_over + 1):
-                continue
-            start = user_ts[min_below]
-            end = user_ts[n - min_over - 1]
-            # Extract all the timestamps within the interval of the current user...
-            start_idx = np.searchsorted(all_timestamps, start, side="left")
-            end_idx = np.searchsorted(all_timestamps, end, side="right")
-            # ...and update their counters
-            counter_array[start_idx:end_idx] += 1
+        # Each eligible user's [start, end] interval, as positions in `all_timestamps`
+        eligible = sizes >= (min_below + min_over + 1)
+        start_idx = np.searchsorted(
+            all_timestamps, sorted_ts[starts[eligible] + min_below], side="left"
+        )
+        end_idx = np.searchsorted(
+            all_timestamps, sorted_ts[starts[eligible] + sizes[eligible] - min_over - 1], side="right"
+        )
+
+        # Every interval adds one vote to each of its timestamps: accumulate them
+        # through a difference array (empty intervals add nothing, as an empty slice would)
+        non_empty = end_idx > start_idx
+        start_idx, end_idx = start_idx[non_empty], end_idx[non_empty]
+        delta = np.zeros(len(all_timestamps) + 1, dtype=np.int64)
+        np.add.at(delta, start_idx, 1)
+        np.add.at(delta, end_idx, -1)
+        counter_array = np.cumsum(delta[:-1]).astype(np.uint32)
 
         if counter_array.sum() == 0:
             raise ValueError("No valid timestamp found. Try lowering 'min_below' or 'min_over'.")
@@ -477,6 +531,64 @@ class Splitter:
 
         return self._split_k_folds(d, subsampling_leave_n_out_list_generator, folds, random_subsampling=True)
 
+    def _factorize_users(self, d: pd.DataFrame, sort: bool = False) -> Tuple[np.ndarray, int]:
+        """Encode `userId` into local integer codes, to group rows by user without
+        hashing or sorting the (possibly string) ids over and over. Within a
+        `handle_hierarchy` call, the factorization of the data being split is computed
+        once and shared by every step needing it (range check, split, holdout stats).
+
+        Args:
+            d (pd.DataFrame): The data, with a `userId` column.
+            sort (bool): Whether codes follow the sorted order of the ids, the order
+                `groupby("userId")` visits its groups in. Defaults to False.
+
+        Returns:
+            Tuple[np.ndarray, int]: The per-row codes and the number of distinct ids.
+        """
+        cache = self._factorized[1] if self._factorized is not None and self._factorized[0] is d else None
+        if cache is not None:
+            # Sorted codes serve unsorted requests too (any consistent coding does)
+            hit = cache.get(sort) or (cache.get(True) if not sort else None)
+            if hit is not None:
+                return hit
+
+        codes, uniques = pd.factorize(d["userId"], sort=sort)
+        result = (codes, len(uniques))
+        if cache is not None:
+            cache[sort] = result
+        return result
+
+    def _count_users(self, d: pd.DataFrame, sort: bool = False) -> int:
+        """Number of distinct user ids, as `d["userId"].nunique()`.
+
+        Args:
+            d (pd.DataFrame): The data, with a `userId` column.
+            sort (bool): Factorize in sorted order (to share it with a later step
+                needing it). Defaults to False.
+
+        Returns:
+            int: The number of distinct users.
+        """
+        return self._factorize_users(d, sort=sort)[1]
+
+    def _split_tracked(
+        self,
+        data: pd.DataFrame,
+        mask: Union[pd.Series, np.ndarray, List[Union[pd.Series, np.ndarray]]]
+    ) -> List[Tuple[pd.DataFrame, pd.DataFrame]]:
+        """`_split_with_mask`, also recording the masks, so `handle_hierarchy` can
+        derive the holdout statistics from the users already factorized.
+
+        Args:
+            data (pd.DataFrame): The dataset to be split.
+            mask (Union[pd.Series, np.ndarray, List]): Boolean mask(s) of the test rows.
+
+        Returns:
+            List[Tuple[pd.DataFrame, pd.DataFrame]]: A list of (train, test) tuples.
+        """
+        self._split_masks.extend(mask if isinstance(mask, list) else [mask])
+        return self._split_with_mask(data, mask)
+
     def _split_k_folds(
         self,
         data: pd.DataFrame,
@@ -508,28 +620,26 @@ class Splitter:
             ValueError: If `folds` or `generator` is None, or if required parameters are missing
                 for the selected mode.
         """
-        fold_indices = [[] for _ in range(folds)]
-        user_groups = data.groupby('userId')
+        # Every user's row positions (in row order), so the generator is called exactly 
+        # as many times, in the same order, and draws the same random numbers
+        codes, n_users = self._factorize_users(data, sort=True)
+        positions = np.argsort(codes, kind="stable")
+        bounds = np.concatenate(([0], np.cumsum(np.bincount(codes, minlength=n_users))))
 
-        if random_subsampling:
-            for _, group in user_groups:
-                idx = group.index.to_numpy()
+        mask_list = [np.zeros(len(data), dtype=bool) for _ in range(folds)]
+
+        for b, e in zip(bounds[:-1].tolist(), bounds[1:].tolist()):
+            idx = positions[b:e]
+            if random_subsampling:
                 for fold_id in range(folds):
-                    mask = generator(len(group))
-                    fold_indices[fold_id].extend(idx[mask])
-        else:
-            for _, group in user_groups:
-                idx = group.index.to_numpy()
-                fold_ids = generator(len(group))
+                    mask = generator(len(idx))
+                    mask_list[fold_id][idx[mask]] = True
+            else:
+                fold_ids = generator(len(idx))
                 for fold_id in range(folds):
-                    fold_indices[fold_id].extend(idx[fold_ids == fold_id])
+                    mask_list[fold_id][idx[fold_ids == fold_id]] = True
 
-        mask_list = []
-        for test_idx in fold_indices:
-            mask = data.index.isin(test_idx)
-            mask_list.append(mask)
-
-        return self._split_with_mask(data, mask_list)
+        return self._split_tracked(data, mask_list)
 
     @staticmethod
     def _split_with_mask(
@@ -589,18 +699,21 @@ class Splitter:
             check_range('timestamp', timestamp, min_timestamp, max_timestamp)
 
     @staticmethod
-    def _check_leave_n_out_range(df: pd.DataFrame, leave_n_out: int):
+    def _check_leave_n_out_range(df: pd.DataFrame, leave_n_out: int, user_count: Optional[int] = None):
         """Validate that `leave_n_out` falls within 1
         and 90% of the average number of interactions per user.
 
         Args:
             df (pd.DataFrame): DataFrame containing a 'userId' column.
             leave_n_out (int): Number of items to leave out for test.
+            user_count (int, optional): The number of distinct users of `df`, when
+                already known. Defaults to None.
 
         Raises:
             ValueError: If `leave_n_out` is outside the computed range.
         """
-        user_count = df['userId'].nunique()
+        if user_count is None:
+            user_count = df['userId'].nunique()
         interaction_count = len(df)
 
         min_leave_n_out = 1

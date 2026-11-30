@@ -7,11 +7,11 @@ from dataclasses import dataclass
 import numpy as np
 
 from elliot.dataset import DataSet
+from elliot.hyperoptimization import get_trainer
 from elliot.hyperoptimization.engine import HyperOptEngine
 from elliot.hyperoptimization.model_coordinator import ModelCoordinator
 from elliot.namespace import RecommenderConfig, ExperimentConfig
 from elliot.recommender import AbstractRecommender
-from elliot.utils import get_trainer
 from elliot.utils.registry import model_registry
 
 

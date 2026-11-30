@@ -1,11 +1,11 @@
 from typing import Any, List, Optional
 from pydantic import Field, model_validator, create_model
 
+from elliot.namespace import import_submodules
 from elliot.namespace.common import BaseConfig, build_fields_from_annotations
 from elliot.namespace.read_config import InteractionsReaderConfig, GeneralReaderConfig, SequenceReaderConfig
 from elliot.utils.enums import DataLoadingStrategy, SessionStrategy
 from elliot.utils.registry import side_info_registry
-from elliot.utils import import_submodules
 
 
 class SideInformationConfig(BaseConfig):

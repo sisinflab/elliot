@@ -4,9 +4,7 @@ import pandas as pd
 import torch
 from torch.utils.data import DataLoader
 from scipy.sparse import csr_matrix
-from collections import defaultdict
 from functools import cached_property
-from tqdm import tqdm
 
 from elliot.dataset.samplers.base_data import build_dataloader
 from elliot.utils.registry import sampler_registry
@@ -14,16 +12,17 @@ from elliot.utils.registry import sampler_registry
 
 class Interactions:
     """Unordered user-item view of one split (train or eval), parallel to `Sessions`
-    (which is ordered). Builds the ratings dict/sparse matrix once and exposes
-    per-fold sampler dataloaders.
+    (which is ordered). Builds the ratings dict/sparse matrix (lazily, once) and
+    exposes per-fold sampler dataloaders.
 
     A duplicate (user, item) pair (the same interaction repeated at different
     timestamps) is collapsed ONLY in `get_dict()`/`get_positive_items()` - a plain
-    `dict` can hold just one value per key, so `_build_dict()` keeps the rating of
+    `dict` can hold just one value per key, so `_build_pairs()` keeps the rating of
     the most recent occurrence by timestamp (or, absent a `timestamp` column, the
-    dataframe's own last row for that pair). Every other view - `transactions`,
-    `sparse_ratings`, `sparse_counts`, `sparse`, `sparse_tensor` - is built directly
-    from the raw dataframe and never collapses repeats.
+    dataframe's own last row for that pair). The dicts themselves are only built on
+    first request, from the flat arrays `_build_pairs()` computes. Every other view -
+    `transactions`, `sparse_ratings`, `sparse_counts`, `sparse`, `sparse_tensor` - is
+    built directly from the raw dataframe and never collapses repeats.
 
     Args:
         dataframe (pd.DataFrame): Interactions for this split, with at least
@@ -33,6 +32,8 @@ class Interactions:
             public ids to private indices.
         inv_mappings (Tuple[List[Any], List[Any]]): Inverse (user, item) mappings from
             private indices back to public ids.
+        row_codes (Tuple[np.ndarray, np.ndarray]): Private (user, item) id of every row
+            of `dataframe`, -1 where cold (absent from `mappings`).
     """
 
     dataframe: pd.DataFrame
@@ -48,7 +49,8 @@ class Interactions:
         dataframe: pd.DataFrame,
         name: str,
         mappings: Tuple[Dict[Any, int], Dict[Any, int]],
-        inv_mappings: Tuple[List[Any], List[Any]]
+        inv_mappings: Tuple[List[Any], List[Any]],
+        row_codes: Tuple[np.ndarray, np.ndarray]
     ):
         # Initializing variables
         self.name = name
@@ -59,129 +61,114 @@ class Interactions:
         self._u_map, self._i_map = mappings
         self._u_map_inv, self._i_map_inv = inv_mappings
 
-        self._cold_items = set()
-        self._cold_users = set()
-        
         # (configuration, sampler) of the last training sampler built
         self._cached_sampler = None
 
-        # Build the ratings dict, in both its public-id (`_dict`) and private-id
-        # (`_p_dict`) views (most callers only ever need the latter)
-        self._dict, self._transactions = self._build_dict()
-        self._p_dict = self._remap_ids(self._dict)
+        # Private id of every row's user and item, -1 where cold (absent from this
+        # fold's mappings): shared by every view built below
+        self._row_users, self._row_items = (np.asarray(c, dtype=np.int64) for c in row_codes)
 
-        self._users, self._items = self._get_users_and_items()
+        # The ratings dict's content, as flat arrays: the dicts themselves (`get_dict()`)
+        # are only materialized on first request
+        self._build_pairs()
+
+        self._users = [self._u_map_inv[u] for u in self._pair_owners.tolist()]
+        self._items = sorted(self._i_map_inv[i] for i in np.unique(self._pair_items).tolist())
         self._n_users = len(self._users)
         self._n_items = len(self._items)
 
-        if name == "train":
-            # Eagerly materialize (and cache) the sparse ratings matrix: `Sessions`
-            # needs it right away, so build it now instead of on first access
-            _ = self.sparse_ratings
+    def _build_pairs(self):
+        """Compute the content of the ratings dict (`user -> {item: rating}`) as flat
+        arrays, in the very order the dict holds it:
 
-    def _build_dict(
-        self,
-        skip_cold_users_items: bool = True
-    ) -> Tuple[Dict[Any, Dict[Any, float]], int]:
-        """Convert the raw interactions DataFrame into a `dict[user -> dict[item ->
-        rating]]`, keyed by public ids, tracking cold users/items encountered along
-        the way.
-
-        Args:
-            skip_cold_users_items (bool): If True, skip (and record into
-                `self._cold_users`/`self._cold_items`) users/items not present in
-                `self._u_map`/`self._i_map`. Defaults to True.
-
-        Returns:
-            Tuple[Dict[Any, Dict[Any, float]], int]: The ratings dict (keyed by
-                public ids) and the total number of (non-cold) raw rows.
+        - `_pair_owners`: the (private) users holding an entry, in order of first
+          appearance by timestamp; a non-cold user whose items are all cold still holds
+          an (empty) entry;
+        - `_pair_items`/`_pair_ratings`: every distinct non-cold (user, item) pair,
+          grouped by user (in `_pair_owners` order) and, within a user, in order of
+          first appearance by timestamp, holding the rating of its most recent
+          occurrence (ties broken by the dataframe's own row order, as is the order
+          itself without a `timestamp` column);
+        - `_pair_bounds`: the offsets of each user's pairs (`_pair_owners[k]` owns
+          `_pair_items[_pair_bounds[k]:_pair_bounds[k + 1]]`);
+        - `_transactions`: the number of non-cold rows, repeats counted individually.
         """
-        ratings_dict = defaultdict(dict)
-        transactions = 0
+        users, items = self._row_users, self._row_items
+        ratings = self._dataframe["rating"].to_numpy()
 
-        data = self._dataframe
-        if "timestamp" in data.columns:
-            # Stable sort: among same-timestamp duplicates (or when every
-            # timestamp is a tie, e.g. absent entirely), the dataframe's own row
-            # order still breaks the tie, exactly matching the no-timestamp case
-            data = data.sort_values("timestamp", kind="stable")
-        users, items, ratings = data["userId"], data["itemId"], data["rating"]
+        if "timestamp" in self._dataframe.columns:
+            # Stable: same-timestamp rows keep the dataframe's own row order
+            order = np.argsort(self._dataframe["timestamp"].to_numpy(), kind="stable")
+            users, items, ratings = users[order], items[order], ratings[order]
 
-        iter_df = tqdm(
-            zip(users, items, ratings),
-            total=len(users),
-            desc=f"Building ratings dict for {self.name}",
-            leave=False
-        )
+        # Every non-cold user holds an entry, even if all of its items are cold
+        # (`pd.unique` keeps the order of first appearance)
+        warm = users >= 0
+        users, items, ratings = users[warm], items[warm], ratings[warm]
+        owners = pd.unique(users)
 
-        for user, item, rating in iter_df:
-            if skip_cold_users_items:
-                # Cold user?
-                if user not in self._u_map:
-                    self._cold_users.add(user)
-                    # And cold item?
-                    if item not in self._i_map:
-                        self._cold_items.add(item)
-                    continue
+        known = items >= 0
+        users, items, ratings = users[known], items[known], ratings[known]
+        self._transactions = int(len(users))
 
-                ratings_dict.setdefault(user, {})
+        n = len(users)
+        if n:
+            # Collapse repeated pairs: `pd.factorize` numbers distinct pairs in order of
+            # first appearance (their place in the dict), so a row is a pair's first
+            # occurrence exactly when its code exceeds every previous one
+            key = users * len(self._i_map) + items
+            codes, _ = pd.factorize(key)
+            is_first = np.empty(n, dtype=bool)
+            is_first[0] = True
+            is_first[1:] = codes[1:] > np.maximum.accumulate(codes[:-1])
+            first_pos = np.flatnonzero(is_first)
 
-                # Cold item?
-                if item not in self._i_map:
-                    self._cold_items.add(item)
-                    continue
+            # Each pair ends with the rating of its last occurrence
+            last_pos = np.zeros(len(first_pos), dtype=np.int64)
+            np.maximum.at(last_pos, codes, np.arange(n, dtype=np.int64))
 
-            # Register rating, if not cold; later rows (see the timestamp sort
-            # above) win over earlier ones for the same (user, item) pair
-            ratings_dict[user][item] = rating
-            transactions += 1
+            pair_users, pair_items, pair_ratings = users[first_pos], items[first_pos], ratings[last_pos]
 
-        return dict(ratings_dict), transactions
+            # Group pairs by owner (in entry order); pairs are already in first-appearance
+            # order, which a stable sort keeps within each owner
+            owner_rank = np.full(len(self._u_map), -1, dtype=np.int64)
+            owner_rank[owners] = np.arange(len(owners))
+            pair_rank = owner_rank[pair_users]
+            order = np.argsort(pair_rank, kind="stable")
+            pair_items, pair_ratings, pair_rank = pair_items[order], pair_ratings[order], pair_rank[order]
+        else:
+            pair_items = np.empty(0, dtype=np.int64)
+            pair_ratings = ratings[:0]
+            pair_rank = np.empty(0, dtype=np.int64)
 
-    def _remap_ids(self, nested: Dict[Any, Dict[Any, Any]]) -> Dict[int, Dict[int, Any]]:
-        """Translate a public-id-keyed nested dict (`user -> item -> value`) into
-        its private-id-keyed equivalent, using `self._u_map`/`self._i_map`.
+        self._pair_owners = owners
+        self._pair_items = pair_items
+        self._pair_ratings = pair_ratings
+        self._pair_bounds = np.searchsorted(pair_rank, np.arange(len(owners) + 1))
 
-        Args:
-            nested (Dict[Any, Dict[Any, Any]]): The public-id-keyed nested dict.
+    @cached_property
+    def _p_dict(self) -> Dict[int, Dict[int, Any]]:
+        """The ratings dict, keyed by private ids, built from the pair arrays."""
+        items, ratings = self._pair_items.tolist(), self._pair_ratings.tolist()
+        bounds = self._pair_bounds.tolist()
+        return {
+            user: dict(zip(items[bounds[k]:bounds[k + 1]], ratings[bounds[k]:bounds[k + 1]]))
+            for k, user in enumerate(self._pair_owners.tolist())
+        }
 
-        Returns:
-            Dict[int, Dict[int, Any]]: The same dict, keyed by private ids.
-        """
-        private_dict = {}
+    @cached_property
+    def _dict(self) -> Dict[Any, Dict[Any, Any]]:
+        """The ratings dict, keyed by public ids, translated from `_p_dict`."""
+        u_inv, i_inv = self._u_map_inv, self._i_map_inv
+        return {
+            u_inv[user]: {i_inv[i]: v for i, v in inner.items()}
+            for user, inner in self._p_dict.items()
+        }
 
-        # Translate both the outer (user) and inner (item) keys to private ids
-        for user, inner in nested.items():
-            mapped_user = self._u_map.get(user)
-            private_dict[mapped_user] = {
-                self._i_map.get(i): v for i, v in inner.items()
-            }
-
-        return private_dict
-
-    def _get_users_and_items(self, private: bool = False) -> Tuple[List[Any], List[Any]]:
-        """Collect the sorted list of distinct users and items appearing in the
-        ratings dict.
-
-        Args:
-            private (bool): If True, read from `self._p_dict` (private ids); otherwise
-                from `self._dict` (public ids). Defaults to False.
-
-        Returns:
-            Tuple[List[Any], List[Any]]: The (users, items) found in the dict.
-        """
-        ratings_dict = self._dict if not private else self._p_dict
-
-        users = list(ratings_dict.keys())
-        item_set = set()
-
-        # Union every user's rated items into a single, deduplicated item set
-        for user_ratings in ratings_dict.values():
-            item_set.update(user_ratings.keys())
-
-        items = sorted(list(item_set))
-
-        return users, items
+    @property
+    def row_codes(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Private (user, item) id of every row of the dataframe, -1 where cold."""
+        return self._row_users, self._row_items
 
     def get_dataloader(
         self,
@@ -208,10 +195,9 @@ class Interactions:
         Returns:
             DataLoader: The (possibly cached) dataloader for this sampler.
         """
-        if kwargs.get('transactions') is not None:
-            transactions = kwargs.pop('transactions')
-        else:
-            # Default event budget: one event per distinct (user, item) pair
+        # Default event budget: one event per distinct (user, item) pair
+        transactions = kwargs.pop("transactions", None)
+        if transactions is None:
             transactions = self.get_unique_pairs()
 
         device = torch.device(device or "cpu")
@@ -220,14 +206,13 @@ class Interactions:
         # Reuse the last sampler only if built with this exact configuration
         # (e.g. not across hyperparameter trials changing `neg_samples`)
         if self._cached_sampler is None or self._cached_sampler[0] != config:
-            users, items = self._get_users_and_items(private=True)
-
+            # Private users in the ratings dict's key order, sorted distinct private items
             sampler = sampler_registry.get(
                 name=sampler_name,
                 train_dict=self.get_dict(private=True),
                 transactions=transactions,
-                users=users,
-                items=items,
+                users=self._pair_owners.tolist(),
+                items=np.unique(self._pair_items).tolist(),
                 n_users=self._n_users,
                 n_items=self._n_items,
                 seed=seed,
@@ -266,14 +251,14 @@ class Interactions:
         """Sparse (users x items) matrix of raw ratings, built directly from the
         DataFrame: a duplicate (user, item) pair is never collapsed - repeated rows
         simply sum into the same cell (scipy's own COO->CSR construction)."""
-        return self._rows_to_sparse(self._dataframe["rating"])
+        return self._rows_to_sparse(self._dataframe["rating"].to_numpy(dtype=np.float64))
 
     @cached_property
     def sparse_counts(self) -> csr_matrix:
         """Sparse (users x items) matrix of per-pair interaction repetition counts
         (>=1 for every seen pair; >1 wherever a user repeated the same interaction).
         Suitable as an implicit-feedback confidence signal."""
-        return self._rows_to_sparse(pd.Series(1.0, index=self._dataframe.index))
+        return self._rows_to_sparse(np.ones(len(self._dataframe), dtype=np.float64))
 
     @cached_property
     def sparse(self) -> csr_matrix:
@@ -330,7 +315,7 @@ class Interactions:
         Returns:
             int: The number of distinct (user, item) pairs.
         """
-        return sum(len(items) for items in self._p_dict.values())
+        return int(len(self._pair_items))
 
     def get_positive_items(self) -> List[List[int]]:
         """Return the list of positive (private) item indices for every mapped
@@ -341,39 +326,40 @@ class Interactions:
         Returns:
             List[List[int]]: Positive item indices per user.
         """
-        pos = []
-        for u in range(len(self._u_map)):
-            # Deduplicate, then materialize as a plain list per user
-            items_train = self._p_dict.get(u, ())
-            train_set = list(set(items_train))
-            pos.append(list(train_set))
+        items = self._pair_items.tolist()
+        starts = self._pair_bounds[:-1].tolist()
+        sizes = np.diff(self._pair_bounds).tolist()
 
-        return pos
+        # Each owner's list, built as a set of the user's dict keys would be, 
+        # then materialized as a plain list; a single item needs no set, its list is the item alone
+        per_owner = [
+            [items[s]] if c == 1 else list(set(dict.fromkeys(items[s:s + c]))) if c else []
+            for s, c in zip(starts, sizes)
+        ]
 
-    def _rows_to_sparse(self, values: pd.Series) -> csr_matrix:
+        # Lay them out by private user index, users without an entry getting a fresh []
+        owner_slot = np.full(len(self._u_map), -1, dtype=np.int64)
+        owner_slot[self._pair_owners] = np.arange(len(self._pair_owners))
+        return [per_owner[k] if k >= 0 else [] for k in owner_slot.tolist()]
+
+    def _rows_to_sparse(self, values: np.ndarray) -> csr_matrix:
         """Build a sparse (users x items) matrix directly from this split's raw
         DataFrame, one contribution per interaction row (cold rows excluded).
         Duplicate (user, item) rows are never collapsed to a single entry.
 
         Args:
-            values (pd.Series): Per-row values to place at each (user, item)
-                coordinate (e.g. `self._dataframe["rating"]`, or a constant `1.0`
-                series for occurrence counts), aligned by index with
-                `self._dataframe`.
+            values (np.ndarray): Per-row values to place at each (user, item)
+                coordinate (e.g. the ratings, or all ones for occurrence counts),
+                aligned positionally with `self._dataframe`.
 
         Returns:
             csr_matrix: The sparse matrix, shaped `(len(u_map), len(i_map))`.
         """
-        users = self._dataframe["userId"].map(self._u_map)
-        items = self._dataframe["itemId"].map(self._i_map)
-        # `.map()` on a dict yields NaN for keys absent from it: exactly the
-        # (non-)cold rows this split's mappings were built to recognize
-        not_cold = users.notna() & items.notna()
-
-        rows = users[not_cold].to_numpy(dtype=np.int64)
-        cols = items[not_cold].to_numpy(dtype=np.int64)
-        data = values[not_cold].to_numpy(dtype=np.float64)
+        users, items = self._row_users, self._row_items
+        # Ids absent from the mappings map to -1: exactly the cold rows
+        not_cold = (users >= 0) & (items >= 0)
 
         return csr_matrix(
-            (data, (rows, cols)), dtype=float, shape=(len(self._u_map), len(self._i_map))
+            (values[not_cold], (users[not_cold], items[not_cold])),
+            dtype=float, shape=(len(self._u_map), len(self._i_map))
         )

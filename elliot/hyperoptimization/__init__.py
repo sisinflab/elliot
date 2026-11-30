@@ -9,6 +9,8 @@ from typing import Any, Dict
 import numpy as np
 from hyperopt import anneal
 
+from elliot.utils.enums import ModelType
+
 
 def patch_hyperopt():
     """Patch hyperopt in place. Idempotent: patched functions are applied only once."""
@@ -18,6 +20,21 @@ def patch_hyperopt():
 def to_native(params: Dict[str, Any]) -> Dict[str, Any]:
     """Return `params` with every numpy scalar value converted to its Python equivalent."""
     return {k: v.item() if isinstance(v, np.generic) else v for k, v in params.items()}
+
+
+def get_trainer(model):
+    """Return the trainer class matching the type of `model`."""
+    from elliot.recommender import BaseTrainer, TraditionalTrainer, GeneralTrainer
+
+    match model.__class__.type:
+        case ModelType.BASE:
+            return BaseTrainer
+        case ModelType.TRADITIONAL:
+            return TraditionalTrainer
+        case ModelType.GENERAL:
+            return GeneralTrainer
+        case _:
+            raise ValueError(f"Unknown model type '{model.__class__.type}'")
 
 
 def _patch_anneal():
