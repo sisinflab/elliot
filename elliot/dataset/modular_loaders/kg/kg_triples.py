@@ -1,7 +1,7 @@
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from elliot.dataset.modular_loaders.abstract_loader import AbstractLoader
-from elliot.dataset.modular_loaders.build import build_entity_relation_index, coerce_id, triples_to_graph_payload
+from elliot.dataset.modular_loaders.build import build_entity_relation_index, id_sort_key, triples_to_graph_payload
 from elliot.dataset.modular_loaders.formats import GraphPayload
 from elliot.utils.enums import EntityAxis
 from elliot.utils.registry import side_info_registry
@@ -66,34 +66,33 @@ class KGTriplesLoader(AbstractLoader):
 
         self.items = self.items & self._item_raw_ids.keys()
 
-    def _read_triples(self, path: str) -> List[Tuple[Any, Any, Any]]:
-        """Read one triples file into coerced `(head, relation, tail)` tuples.
+    def _read_triples(self, path: str) -> List[Tuple[str, str, str]]:
+        """Read one triples file into `(head, relation, tail)` string tuples.
 
         Args:
             path (str): Path to the triples file.
 
         Returns:
-            List[Tuple[Any, Any, Any]]: The triples, in file order, every id coerced via `coerce_id`.
+            List[Tuple[str, str, str]]: The triples, in file order.
         """
-        raw = self.reader.read_triples_as_tuples(path=path, encoding=self._reader_config.encoding)
-        return [(coerce_id(s), p, coerce_id(o)) for s, p, o in raw]
+        return self.reader.read_triples_as_tuples(path=path, encoding=self._reader_config.encoding)
 
-    def _read_mapping(self, path: str) -> Dict[Any, Any]:
+    def _read_mapping(self, path: str) -> Dict[str, str]:
         """Read a two-column `key <sep> value` mapping file (`item_mapping`/
-        `user_mapping`/`entity_mapping`), every id coerced via `coerce_id`.
+        `entity_mapping`/`relation_mapping`), keys and values as plain strings.
 
         Args:
             path (str): Path to the mapping file.
 
         Returns:
-            Dict[Any, Any]: The `key -> value` mapping.
+            Dict[str, str]: The `key -> value` mapping.
         """
         return self.reader.read_key_value_lines(
             path=path,
             sep=self._reader_config.sep,
             encoding=self._reader_config.encoding,
-            key_fn=coerce_id,
-            value_fn=lambda rest: coerce_id(rest[0])
+            key_fn=str.strip,
+            value_fn=lambda rest: rest[0].strip()
         )
 
     def _raw_domain_ids(
@@ -116,20 +115,15 @@ class KGTriplesLoader(AbstractLoader):
 
         Returns:
             Dict[Any, Any]: The `domain id -> raw KG id` map (only for domain ids
-                that resolved to an observed entity), every domain id kept in
-                `domain`'s own type (whatever `item_id_type` made it), every raw KG
-                id in `coerce_id`'s canonical form (matching `entities`).
+                that resolved to an observed entity), every id a string (see
+                `AbstractLoader`).
         """
-        coerced_domain = {coerce_id(domain_id): domain_id for domain_id in domain}
-
         if mapping_path is not None:
             raw = self._read_mapping(mapping_path)
-            raw_map = {
-                coerced_domain[key]: raw_id for key, raw_id in raw.items()
-                if key in coerced_domain
-            }
+            raw_map = {key: raw_id for key, raw_id in raw.items() if key in domain}
         else:
-            raw_map = {domain_id: coerce_id(domain_id) for domain_id in domain}
+            # Identity bridge: each item id is itself a KG entity
+            raw_map = {domain_id: domain_id for domain_id in domain}
 
         if self._entity2id is not None:
             raw_map = {
@@ -174,7 +168,7 @@ class KGTriplesLoader(AbstractLoader):
             Dict[str, GraphPayload]: The KG triples payload(s).
         """
         all_triples = self._train_triples + self._dev_triples + self._test_triples
-        priority = sorted(list(self._item_raw_ids.values()))
+        priority = sorted(self._item_raw_ids.values(), key=id_sort_key)
         _, entity2id, relation2id = build_entity_relation_index(all_triples, priority_entities=priority)
 
         item_entity_map = {

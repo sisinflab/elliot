@@ -34,7 +34,7 @@ class KGFlexLoader(AbstractLoader):
         super().__init__(**params)
 
         # Initializing variables
-        self._entity_mapping: Dict[int, str] = {}
+        self._entity_mapping: Dict[str, str] = {}
         self._triples: pd.DataFrame = pd.DataFrame()
         self._second_hop_triples: pd.DataFrame = (
             pd.DataFrame(columns=["uri", "predicate", "object"])
@@ -55,7 +55,6 @@ class KGFlexLoader(AbstractLoader):
             path=self.mapping,
             sep=self._reader_config.sep,
             encoding=self._reader_config.encoding,
-            key_fn=int,
             value_fn=lambda rest: rest[0]
         )
 

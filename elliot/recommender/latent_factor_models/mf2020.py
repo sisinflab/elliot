@@ -47,10 +47,10 @@ class AbstractMF2020(BaseRecommender):
     """
 
     # Model hyperparameters
-    factors: int
-    learning_rate: float
-    lambda_weights: float
-    m: int
+    factors: int = 10
+    learning_rate: float = 0.05
+    lambda_weights: float = 0.0
+    m: int = 0
 
     def __init__(
         self,
@@ -117,12 +117,6 @@ class AbstractMF2020(BaseRecommender):
 
 @model_registry.register()
 class MF2020(AbstractMF2020):
-    # Model hyperparameters
-    factors: int = 10
-    learning_rate: float = 0.05
-    lambda_weights: float = 0.0
-    m: int = 0
-
     def __init__(
         self,
         params: RecommenderConfig,
@@ -170,12 +164,6 @@ class MF2020(AbstractMF2020):
 
 @model_registry.register()
 class MF2020Batch(AbstractMF2020):
-    # Model hyperparameters
-    factors: int = 10
-    learning_rate: float = 0.05
-    lambda_weights: float = 0.0
-    m: int = 0
-
     def __init__(
         self,
         params: RecommenderConfig,

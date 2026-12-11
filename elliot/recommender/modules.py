@@ -1,7 +1,589 @@
-from typing import Any, Optional, Tuple
+import os
+from concurrent.futures import ThreadPoolExecutor
+from functools import cached_property
+from typing import Any, Optional, Tuple, Union
+import numpy as np
+import psutil
+import scipy.sparse as sp
+import similaripy as sim
 import torch
+from sklearn.metrics import pairwise_distances
+from sklearn.preprocessing import normalize
 from torch import Tensor
 from torch_geometric import EdgeIndex
+from tqdm import tqdm
+
+
+class Similarity:
+    """Similarity between the rows of `X` and those of `Y`: a similarity, or a
+    distance `d` mapped to the similarity `1 / (1 + d)`. Without `Y` the rows
+    of `X` are compared with each other, and a row is never its own neighbor.
+
+    Models whose whole matrix does not fit in memory (`fits_in_memory`) can
+    compute only the rows they need, when they need them.
+
+    Args:
+        X (Union[np.ndarray, sp.spmatrix]): The rows to find the neighbors of.
+        Y (Optional[Union[np.ndarray, sp.spmatrix]]): The candidate neighbors, one
+            per row. Defaults to None, the rows of `X`.
+        similarity (str): The similarity or distance to use. Defaults to "cosine".
+        num_neighbors (int): Neighbors kept per row, -1 to keep them all.
+            Defaults to -1.
+        asymmetric_alpha (float): Alpha of the asymmetric cosine. Defaults to 0.5.
+        alpha (float): Alpha of tversky and rp3beta. Defaults to 1.0.
+        beta (float): Beta of tversky and rp3beta. Defaults to 1.0.
+        verbose (bool): Whether `compute_similarity` shows its progress.
+            Defaults to True.
+
+    Raises:
+        ValueError: If `similarity` is not supported, or `X` and `Y` have a
+            different number of columns.
+    """
+
+    SUPPORTED_SIMILARITIES = {"cosine", "dot", "asym", "jaccard", "dice", "tversky", "rp3beta"}
+    SUPPORTED_DISSIMILARITIES = {
+        "euclidean", "manhattan", "haversine", "cityblock", "l1", "l2",
+        "braycurtis", "canberra", "chebyshev", "correlation", "hamming",
+        "minkowski", "rogerstanimoto", "russellrao", "seuclidean",
+        "sokalsneath", "sqeuclidean", "yule"
+    }
+
+    def __init__(
+        self,
+        X: Union[np.ndarray, sp.spmatrix],
+        Y: Optional[Union[np.ndarray, sp.spmatrix]] = None,
+        similarity: str = "cosine",
+        num_neighbors: int = -1,
+        asymmetric_alpha: float = 0.5,
+        alpha: float = 1.0,
+        beta: float = 1.0,
+        verbose: bool = True
+    ):
+        supported = self.SUPPORTED_SIMILARITIES | self.SUPPORTED_DISSIMILARITIES
+        if similarity not in supported:
+            raise ValueError(f"Similarity '{similarity}' not recognized. Allowed values: {sorted(supported)}.")
+        if Y is not None and Y.shape[1] != X.shape[1]:
+            raise ValueError(f"X and Y must have the same number of columns, got {X.shape[1]} and {Y.shape[1]}.")
+
+        # What is computed
+        self.X, self.Y = X, Y
+        self.similarity = similarity
+        self.asymmetric_alpha = asymmetric_alpha
+        self.alpha = alpha
+        self.beta = beta
+        self.verbose = verbose
+        self.exclude_self = Y is None
+        self.shape = (X.shape[0], X.shape[0] if Y is None else Y.shape[0])
+        max_neighbors = self.shape[1] - self.exclude_self
+        self.num_neighbors = num_neighbors if -1 < num_neighbors < max_neighbors else -1
+
+        # How it is computed
+        self._backend, self._dense_candidates = self._choose_backend()
+        self._num_blocks = 20         # About 20 blocks: larger ones are not faster,
+        self._min_block_rows = 1024   # they only raise the memory peak
+
+    # Computation
+
+    def compute_similarity(self) -> sp.csr_matrix:
+        """Compute the whole similarity matrix.
+
+        Returns:
+            sp.csr_matrix: The `(len(X), len(Y))` similarity matrix, row `i`
+                holding the neighbors of row `i` of `X`.
+
+        Raises:
+            MemoryError: If the matrix does not fit in the memory budget.
+        """
+        return self.compute_rows(np.arange(self.shape[0]), progress=self.verbose)
+
+    def compute_rows(
+        self, rows: np.ndarray, dense: bool = False, progress: bool = False
+    ) -> Union[np.ndarray, sp.csr_matrix]:
+        """Compute some rows of the similarity matrix, block by block.
+
+        Args:
+            rows (np.ndarray): The rows of `X`, in any order and possibly repeated.
+            dense (bool): Whether to return a dense array. Defaults to False.
+            progress (bool): Whether to show the progress. Defaults to False.
+
+        Returns:
+            Union[np.ndarray, sp.csr_matrix]: The `(len(rows), len(Y))` similarity
+                matrix, row `i` holding the neighbors of row `rows[i]` of `X`.
+
+        Raises:
+            MemoryError: If the rows do not fit in the memory budget.
+        """
+        rows = np.asarray(rows)
+        unique, inverse = np.unique(rows, return_inverse=True)
+        size = self._block_size(len(unique))
+
+        empty = np.zeros((0, self.shape[1]), dtype=np.float32)
+        blocks = [empty if dense else sp.csr_matrix(empty)]  # Joined even if `rows` is empty
+        for start in tqdm(range(0, len(unique), size), desc="Computing similarities", disable=not progress):
+            block = self._compute_block(unique[start:start + size])
+            if dense and sp.issparse(block):
+                block = block.toarray()
+            elif not dense and not sp.issparse(block):
+                block = sp.csr_matrix(block)
+            blocks.append(block)
+
+        w_mat = np.vstack(blocks) if dense else sp.vstack(blocks, format="csr")
+        return w_mat if np.array_equal(unique, rows) else w_mat[inverse.ravel()]
+
+    def _compute_block(self, rows: np.ndarray) -> Union[np.ndarray, sp.csr_matrix]:
+        """Compute a block of rows with the backend, without the self-similarities
+        if excluded, keeping the top-k of each row if `num_neighbors` is set.
+
+        Args:
+            rows (np.ndarray): The rows of `X` in the block, sorted and unique.
+
+        Returns:
+            Union[np.ndarray, sp.csr_matrix]: The `(len(rows), len(Y))` similarities:
+                sparse with the top-k, dense with every neighbor.
+        """
+        if self._backend == "similaripy":
+            return self._similaripy_block(rows)
+
+        w_mat = self._products_block(rows) if self._backend == "products" else self._sklearn_block(rows)
+        if self.exclude_self:
+            w_mat[np.arange(len(rows)), rows] = 0
+        return w_mat if self.num_neighbors == -1 else self._top_k(w_mat, self.num_neighbors)
+
+    # Memory
+
+    def memory_budget(self) -> int:
+        """The bytes a computation may use.
+
+        Returns:
+            int: Half of the memory available now.
+        """
+        return psutil.virtual_memory().available // 2
+
+    def estimate_bytes(self, num_rows: Optional[int] = None) -> int:
+        """Estimate the memory needed to keep some rows of the matrix: the rows
+        themselves, twice (the blocks and the matrix they are joined in), each
+        similarity as a float32 value and two int32 indices, plus the candidate
+        neighbors in float64, if made dense.
+
+        Args:
+            num_rows (Optional[int]): The rows to compute. Defaults to None, all of them.
+
+        Returns:
+            int: The estimated bytes.
+        """
+        num_rows = self.shape[0] if num_rows is None else num_rows
+        kept = self.shape[1] if self.num_neighbors == -1 else self.num_neighbors
+        candidates = self.shape[1] * self.X.shape[1] * 8 if self._dense_candidates else 0
+        return 2 * num_rows * kept * 12 + candidates
+
+    def fits_in_memory(self) -> bool:
+        """Whether the whole matrix fits in the memory budget.
+
+        Returns:
+            bool: True if `compute_similarity` can build the whole matrix.
+        """
+        return self.estimate_bytes() <= self.memory_budget()
+
+    def _block_size(self, num_rows: int) -> int:
+        """Choose the rows of a block: about `_num_blocks` blocks, of at least
+        `_min_block_rows` rows, but no more rows than the budget left by the
+        result allows to compute at once.
+
+        Args:
+            num_rows (int): The rows to compute.
+
+        Returns:
+            int: The rows of a block.
+
+        Raises:
+            MemoryError: If the rows do not fit in the memory budget.
+        """
+        budget, needed = self.memory_budget(), self.estimate_bytes(num_rows)
+        if needed > budget:
+            raise MemoryError(
+                f"{num_rows} x {self.shape[1]} '{self.similarity}' similarities need about "
+                f"{needed / 2 ** 30:.1f} GiB, over the budget of {budget / 2 ** 30:.1f} GiB: "
+                f"keep fewer neighbors, or compute fewer rows at a time."
+            )
+
+        # The bytes of a row while it is computed: 
+        if self._backend == "similaripy":
+            # similaripy's output and its CSR copy
+            row_bytes = 2 * self.num_neighbors * 12
+        else:
+            # or, for each candidate, the value (float64 for sklearn and the euclidean distances) 
+            # and a float32 temporary, plus the row of `X` made dense, if the candidates are
+            value_bytes = 8 if self._backend == "sklearn" or self._is_euclidean() else 4
+            row_bytes = self.shape[1] * (value_bytes + 4) + self.X.shape[1] * 8 * self._dense_candidates
+
+        fitting_rows = max(1, (budget - needed) // row_bytes)
+        return min(fitting_rows, max(self._min_block_rows, -(-num_rows // self._num_blocks)))
+
+    # Backends
+
+    def _choose_backend(self) -> Tuple[str, bool]:
+        """Choose the backend, and whether it reads the candidate neighbors dense:
+        sklearn needs them dense for most distances, while the matrix products
+        are faster on BLAS when they are dense enough (5% of non-zeros).
+
+        Returns:
+            Tuple[str, bool]: The backend ("similaripy", "products" or "sklearn"),
+                and whether the candidates are made dense.
+        """
+        if self.similarity in self.SUPPORTED_SIMILARITIES and self.num_neighbors > -1:
+            return "similaripy", False
+        if self.similarity in self.SUPPORTED_SIMILARITIES or self._is_euclidean():
+            Y = self.X if self.Y is None else self.Y
+            density = Y.nnz / max(1, Y.shape[0] * Y.shape[1]) if sp.issparse(Y) else 1.0
+            return "products", density >= 0.05
+        return "sklearn", self.similarity not in {"manhattan", "cityblock", "l1"}
+
+    @cached_property
+    def _operands(self) -> Tuple[Any, Any, dict]:
+        """Prepare, on the first computation, the inputs as the backend reads
+        them, and the terms of the formula, computed once on the whole input.
+
+        Returns:
+            Tuple[Any, Any, dict]: `X`, the candidates and the terms. For sklearn,
+                float32 inputs, and the per-feature variance `V` for seuclidean.
+                Otherwise CSR inputs, float32 (float64 for the euclidean distances,
+                as sklearn), the candidates transposed; for the matrix products,
+                binary for the binary similarities (as similaripy), with the
+                squared norms `x` and `y` and the popularity of the candidates.
+        """
+        if self._backend == "sklearn":
+            X = self.X.astype(np.float32)
+            X = X.tocsr() if sp.issparse(X) else X
+            Y = X if self.Y is None else self.Y.astype(np.float32)
+            terms = (
+                {"V": self._variance(X if self.Y is None else sp.vstack([X, Y]))}
+                if self.similarity == "seuclidean" else {}
+            )
+            if self._dense_candidates and sp.issparse(Y):
+                Y = Y.toarray()
+            return X, Y, terms
+
+        dtype = np.float64 if self._is_euclidean() else np.float32
+        X = sp.csr_matrix(self.X, dtype=dtype)
+        Y = (X if self.Y is None else sp.csr_matrix(self.Y, dtype=dtype)).T.tocsr()
+        if self._backend == "similaripy":
+            return X, Y, {}
+
+        terms = {"popularity": np.ravel(Y.sum(axis=0))}
+        if self.similarity in {"jaccard", "dice", "tversky", "rp3beta"}:
+            X, Y = (X != 0).astype(dtype), (Y != 0).astype(dtype)
+        terms["x"] = np.ravel(X.multiply(X).sum(axis=1))
+        terms["y"] = np.ravel(Y.multiply(Y).sum(axis=0))
+        return X, Y.toarray() if self._dense_candidates else Y, terms
+
+    def _similaripy_block(self, rows: np.ndarray) -> sp.csr_matrix:
+        """Compute a block of the top-k of a similarity with similaripy, which
+        filters out the self-similarities.
+
+        Args:
+            rows (np.ndarray): The rows of `X` in the block, sorted and unique.
+
+        Returns:
+            sp.csr_matrix: The `(len(rows), len(Y))` top-k similarities.
+        """
+        X, Y, _ = self._operands
+        X = X[rows]
+
+        kwargs = {"k": self.num_neighbors, "format_output": "csr", "verbose": False}
+        if self.exclude_self:
+            ones = np.ones(len(rows), dtype=np.float32)
+            kwargs["filter_cols"] = sp.csr_matrix(
+                (ones, (np.arange(len(rows)), rows)), shape=(len(rows), self.shape[1])
+            )
+
+        match self.similarity:
+            case "cosine":
+                w_mat = sim.cosine(X, Y, **kwargs)
+            case "asym":
+                w_mat = sim.asymmetric_cosine(X, Y, alpha=self.asymmetric_alpha, **kwargs)
+            case "dot":
+                w_mat = sim.dot_product(X, Y, **kwargs)
+            case "jaccard":
+                w_mat = sim.jaccard(X, Y, binary=True, **kwargs)
+            case "dice":
+                w_mat = sim.dice(X, Y, binary=True, **kwargs)
+            case "tversky":
+                w_mat = sim.tversky(X, Y, alpha=self.alpha, beta=self.beta, binary=True, **kwargs)
+            case "rp3beta":
+                w_mat = sim.rp3beta(X, Y, alpha=self.alpha, beta=self.beta, binary=True, **kwargs)
+
+        w_mat.eliminate_zeros()
+        return w_mat
+
+    def _products_block(self, rows: np.ndarray) -> np.ndarray:
+        """Compute a block from the products `xy` of the rows of `X` with the
+        candidates (on BLAS if these are dense, on every core otherwise), and
+        the squared norms `x` and `y`: the similarities with the formulas of
+        similaripy (negative ones count as none), the euclidean distances as
+        sklearn does.
+
+        Args:
+            rows (np.ndarray): The rows of `X` in the block, sorted and unique.
+
+        Returns:
+            np.ndarray: The `(len(rows), len(Y))` float32 similarities.
+        """
+        X, Y, terms = self._operands
+        X = X[rows]
+        xy = X.toarray() @ Y if self._dense_candidates else self.sparse_dot(X, Y)
+        x, y = terms["x"][rows][:, None], terms["y"][None, :]
+
+        if self._is_euclidean():
+            # `x + y - 2xy`, in place on every core
+            distances = torch.from_numpy(xy).mul_(-2).add_(torch.from_numpy(x)).add_(torch.from_numpy(y)).clamp_(min=0)
+            if self.similarity != "sqeuclidean":
+                distances.sqrt_()
+            return distances.add_(1).reciprocal_().float().numpy()
+
+        match self.similarity:
+            case "cosine":
+                xy *= self._inverse(np.sqrt(x))
+                xy *= self._inverse(np.sqrt(y))
+            case "asym":
+                xy *= self._inverse(x ** self.asymmetric_alpha)
+                xy *= self._inverse(y ** (1 - self.asymmetric_alpha))
+            case "jaccard":
+                xy *= self._inverse(x + y - xy)
+            case "dice":
+                xy *= self._inverse((x + y) / 2)
+            case "tversky":
+                xy *= self._inverse(self.alpha * (x - xy) + self.beta * (y - xy) + xy)
+            case "rp3beta":
+                xy *= self._inverse(terms["popularity"][None, :] ** self.beta)
+        return np.maximum(xy, 0, out=xy)
+
+    def _sklearn_block(self, rows: np.ndarray) -> np.ndarray:
+        """Compute a block of a distance with sklearn. Undefined distances (e.g.
+        between constant rows) count as no similarity.
+
+        Args:
+            rows (np.ndarray): The rows of `X` in the block, sorted and unique.
+
+        Returns:
+            np.ndarray: The `(len(rows), len(Y))` float32 similarities.
+        """
+        X, Y, terms = self._operands
+        X = X[rows]
+        X = X.toarray() if self._dense_candidates and sp.issparse(X) else X
+        distances = pairwise_distances(X, Y, metric=self.similarity, **terms)
+        return np.nan_to_num(1 / (1 + distances), nan=0.0).astype(np.float32)
+
+    # Helpers
+
+    @staticmethod
+    def sparse_dot(a: sp.spmatrix, b: sp.spmatrix) -> np.ndarray:
+        """Compute the product of two sparse matrices as a dense array, on every
+        core: scipy releases the GIL, so the rows of `a` are split among threads,
+        in pieces of about `2 ** 20` values of the product, which keeps the
+        sparse copy each piece goes through small.
+
+        Args:
+            a (sp.spmatrix): The left matrix.
+            b (sp.spmatrix): The right matrix.
+
+        Returns:
+            np.ndarray: The `(a.shape[0], b.shape[1])` product.
+        """
+        num_threads = os.cpu_count() or 1
+        a, b = sp.csr_matrix(a), sp.csr_matrix(b)
+        out = np.zeros((a.shape[0], b.shape[1]), dtype=np.result_type(a.dtype, b.dtype))
+        piece = max(1, min(-(-a.shape[0] // num_threads), 2 ** 20 // max(1, b.shape[1])))
+
+        def multiply(start: int):
+            (a[start:start + piece] @ b).toarray(out=out[start:start + piece])
+
+        with ThreadPoolExecutor(num_threads) as pool:
+            list(pool.map(multiply, range(0, a.shape[0], piece)))
+        return out
+
+    def _is_euclidean(self) -> bool:
+        """Whether the measure is a euclidean distance, computed from matrix
+        products in float64, as sklearn does (`x + y - 2xy` loses precision
+        in float32).
+
+        Returns:
+            bool: True for "euclidean", "l2" and "sqeuclidean".
+        """
+        return self.similarity in {"euclidean", "l2", "sqeuclidean"}
+
+    @staticmethod
+    def _top_k(w_mat: np.ndarray, k: int) -> sp.csr_matrix:
+        """Keep the top-k of each row of a dense matrix, selected on every core
+        (`torch.topk` only allocates the top-k).
+
+        Args:
+            w_mat (np.ndarray): The matrix.
+            k (int): The values kept in each row.
+
+        Returns:
+            sp.csr_matrix: The top-k of each row, without the zeros.
+        """
+        values, top = torch.topk(torch.from_numpy(w_mat), k, dim=1, sorted=False)
+        indptr = np.arange(0, w_mat.shape[0] * k + 1, k)
+        w_top = sp.csr_matrix((values.numpy().ravel(), top.numpy().ravel(), indptr), shape=w_mat.shape)
+        w_top.eliminate_zeros()
+        w_top.sort_indices()
+        return w_top
+
+    @staticmethod
+    def _inverse(values: np.ndarray) -> np.ndarray:
+        """Compute `1 / values`, with 0 where a value is not positive.
+
+        Args:
+            values (np.ndarray): The values.
+
+        Returns:
+            np.ndarray: The float32 inverses.
+        """
+        values = np.asarray(values, dtype=np.float32)
+        return np.divide(1, values, out=np.zeros_like(values), where=values > 0)
+
+    @staticmethod
+    def _variance(matrix: Union[np.ndarray, sp.spmatrix]) -> np.ndarray:
+        """Compute the sample variance of each column, without densifying a
+        sparse matrix.
+
+        Args:
+            matrix (Union[np.ndarray, sp.spmatrix]): The matrix.
+
+        Returns:
+            np.ndarray: The `(matrix.shape[1],)` variances.
+        """
+        if not sp.issparse(matrix):
+            return np.var(matrix, axis=0, ddof=1, dtype=np.float64)
+        n = matrix.shape[0]
+        mean = np.ravel(matrix.mean(axis=0, dtype=np.float64))
+        mean_sq = np.ravel(matrix.multiply(matrix).mean(axis=0, dtype=np.float64))
+        return (mean_sq - mean ** 2) * n / (n - 1)
+
+
+class TermWeighting:
+    """Term weighting of a matrix with one document per row. The base class
+    leaves the terms unweighted.
+    """
+
+    @staticmethod
+    def from_name(name: str) -> "TermWeighting":
+        """Build a term weighting, with its default parameters, by name.
+
+        Args:
+            name (str): One of "none", "tfidf" and "bm25".
+
+        Returns:
+            TermWeighting: The term weighting.
+
+        Raises:
+            ValueError: If `name` is not supported.
+        """
+        weightings = {"none": TermWeighting, "tfidf": TFIDF, "bm25": BM25}
+        if name not in weightings:
+            raise ValueError(
+                f"Weighting '{name}' not recognized. Allowed values: {sorted(weightings)}."
+            )
+        return weightings[name]()
+
+    @staticmethod
+    def idf(matrix: sp.coo_matrix) -> np.ndarray:
+        """Compute the inverse document frequency `log(N / df)` of each term.
+
+        Args:
+            matrix (sp.coo_matrix): The term frequencies, one document per row,
+                without explicit zeros.
+
+        Returns:
+            np.ndarray: The `(matrix.shape[1],)` idf, `log(N)` for the terms in
+                no document.
+        """
+        df = np.bincount(matrix.col, minlength=matrix.shape[1])
+        return np.log(matrix.shape[0] / np.maximum(df, 1))
+
+    def transform(self, matrix: sp.spmatrix) -> sp.csr_matrix:
+        """Weight the terms of `matrix`.
+
+        Args:
+            matrix (sp.spmatrix): The term frequencies, one document per row.
+
+        Returns:
+            sp.csr_matrix: The weighted matrix.
+        """
+        matrix = sp.csr_matrix(matrix, dtype=np.float32, copy=True)
+        matrix.eliminate_zeros()
+        return matrix
+
+
+class TFIDF(TermWeighting):
+    """TF-IDF term weighting, `tf * log(N / df)`.
+
+    Args:
+        l2_norm (bool): Whether to L2-normalize each row. Defaults to False.
+    """
+
+    def __init__(self, l2_norm: bool = False):
+        self.l2_norm = l2_norm
+
+    def transform(self, matrix: sp.spmatrix) -> sp.csr_matrix:
+        """Weight the terms of `matrix` by TF-IDF.
+
+        Args:
+            matrix (sp.spmatrix): The term frequencies, one document per row.
+
+        Returns:
+            sp.csr_matrix: The weighted matrix, L2-normalized by row if `l2_norm`.
+        """
+        matrix = super().transform(matrix).tocoo()
+        matrix.data = matrix.data * self.idf(matrix)[matrix.col]
+
+        matrix = matrix.tocsr()
+        matrix.eliminate_zeros()
+        return normalize(matrix) if self.l2_norm else matrix
+
+
+class BM25(TermWeighting):
+    """Okapi BM25 term weighting, with the same idf as `TFIDF`.
+
+    Args:
+        k1 (float): Term frequency saturation. Defaults to 1.2.
+        b (float): Document length normalization. Defaults to 0.75.
+
+    Raises:
+        ValueError: If `k1` is not positive or `b` is not in [0, 1].
+    """
+
+    def __init__(self, k1: float = 1.2, b: float = 0.75):
+        if k1 <= 0:
+            raise ValueError(f"k1 must be positive, got {k1}.")
+        if not 0 <= b <= 1:
+            raise ValueError(f"b must be in [0, 1], got {b}.")
+
+        self.k1 = k1
+        self.b = b
+
+    def transform(self, matrix: sp.spmatrix) -> sp.csr_matrix:
+        """Weight the terms of `matrix` by BM25: the term frequencies saturate
+        with `k1` and are normalized by the document length with `b`.
+
+        Args:
+            matrix (sp.spmatrix): The term frequencies, one document per row.
+
+        Returns:
+            sp.csr_matrix: The weighted matrix.
+        """
+        matrix = super().transform(matrix).tocoo()
+
+        length = np.ravel(matrix.sum(axis=1))
+        length_norm = (1 - self.b) + self.b * length / (length.mean() or 1.0)
+
+        tf = matrix.data * (self.k1 + 1) / (matrix.data + self.k1 * length_norm[matrix.row])
+        matrix.data = tf * self.idf(matrix)[matrix.col]
+
+        matrix = matrix.tocsr()
+        matrix.eliminate_zeros()
+        return matrix
 
 
 class SparseAdjacency:

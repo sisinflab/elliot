@@ -11,17 +11,14 @@ from tests.data import data_folder, dataset_path
 current_path = path_joiner(__file__)
 
 
-def get_loader(side_information):
+def get_loader(side_information, dataset_file=None):
     config_data = {
         "experiment": {
             "dataset": "modular_loaders",
             "data_config": {
                 "strategy": "dataset",
-                "dataset_path": dataset_path(),
-                "reader": {
-                    "header": True,
-                    "dtypes": {"user_id_type": "int", "item_id_type": "int"}
-                },
+                "dataset_path": dataset_path(dataset_file),
+                "reader": {"header": True},
                 "side_information": side_information,
             },
             "splitting": {
@@ -38,7 +35,7 @@ def get_loader(side_information):
 def load_data(side_information, before_first_load=None):
     name = side_information["dataloader"]
     loader = get_loader(side_information)
-    val_data, main_data = loader.build()
+    _, main_data = loader.build()
     fold = main_data[0]
 
     if before_first_load is not None:
@@ -71,7 +68,31 @@ class TestItemAttributes:
 
         loader = get_loader(config)
 
-        assert loader.side_information["ItemAttributes"].get_mapped()[1] == {1}
+        assert loader.side_information["ItemAttributes"].get_mapped()[1] == {"1"}
+
+    def test_reads_features_as_string_tokens(self):
+        config = {
+            "dataloader": "ItemAttributes",
+            "attribute_file": path_joiner(self.data_path, "named_attributes.tsv"),
+        }
+
+        attributes = get_loader(config).side_information["ItemAttributes"]
+        payload = attributes.load()["item_features"]
+        dense = embedding_to_dense(payload)
+
+        # Names work as features as they are: "\r" stripped, empty tokens and
+        # duplicates dropped, one column per distinct token
+        assert attributes.get_mapped()[1] == {"1", "2", "3"}
+        assert payload.col_ids == ["decade:1980s", "decade:1990s", "genre:Animation", "genre:Comedy"]
+        rows = {
+            item: {payload.col_ids[c] for c in dense[payload.id_map[item]].nonzero()[0]}
+            for item in ("1", "2", "3")
+        }
+        assert rows == {
+            "1": {"genre:Animation", "genre:Comedy", "decade:1990s"},
+            "2": {"genre:Comedy", "decade:1990s"},
+            "3": {"decade:1980s"},
+        }
 
 
 class TestPairwiseLoaders:
@@ -109,7 +130,7 @@ class TestPairwiseLoaders:
         payload = loader.side_information[name].load()[key_name]
         dense = embedding_to_dense(payload)
 
-        a, b, c = (1, 2, 3)
+        a, b, c = ("1", "2", "3")
         assert dense[payload.id_map[a], payload.id_map[b]] == pytest.approx(0.75)
         assert dense[payload.id_map[b], payload.id_map[c]] == pytest.approx(0.5)
 
@@ -215,18 +236,6 @@ class TestKGTriplesLoader:
         assert all(str(raw_id).startswith("f") for raw_id in payload.id2entity.values())
         assert all(str(raw_id).startswith("rel") for raw_id in payload.id2relation.values())
 
-    def test_item_mapping_with_no_matching_entity_has_no_item_entity_map(self):
-        config = {
-            "dataloader": "KGTriplesLoader",
-            "kg_train": path_joiner(self.data_path, "kg_train_direct_unmatched.txt"),
-            "item_mapping": path_joiner(self.data_path, "item_mapping_unmatched.tsv"),
-        }
-
-        loader = get_loader(config)
-        payload = loader.side_information["KGTriplesLoader"].load()["kg_triples"]
-
-        assert payload.item_entity_map == {}
-
     # CASE 1b: no item_mapping at all - kg_train already uses the interactions
     # file's own item ids directly (e.g. KGAT-style dumps), so the loader falls
     # back to an identity bridge (domain id -> domain id)
@@ -242,19 +251,8 @@ class TestKGTriplesLoader:
 
         assert len(payload.heads) == 20
         assert payload.item_entity_map
-        assert set(payload.item_entity_map.keys()) == set(range(1, 11))
+        assert set(payload.item_entity_map.keys()) == {str(i) for i in range(1, 11)}
         assert set(payload.item_entity_map.keys()) == kg_completion.items
-
-    def test_no_item_mapping_with_no_matching_entity_has_no_item_entity_map(self):
-        config = {
-            "dataloader": "KGTriplesLoader",
-            "kg_train": path_joiner(self.data_path, "kg_train_direct.txt"),
-        }
-
-        loader = get_loader(config)
-        payload = loader.side_information["KGTriplesLoader"].load()["kg_triples"]
-
-        assert payload.item_entity_map == {}
 
     # CASE 2: kg_train already holds ids remapped away from freebase
     # (`kg_train_remapped.tsv`) - item_mapping (item -> freebase id) is composed
@@ -431,11 +429,7 @@ class TestWordsTextualAttributes:
         assert set(payloads.keys()) == {"tokens", "users_vocab_embeddings", "items_vocab_embeddings"}
         assert payloads["users_vocab_embeddings"].shape == (60, 8)
         assert payloads["items_vocab_embeddings"].shape == (60, 8)
-        # `tokens` merges user *and* item ids into one flat id space (see this
-        # loader's own class docstring) -- since this fixture's user ids (1..20) and
-        # item ids (1..50) overlap numerically, like they do in the rest of
-        # `tests/data/modular_loaders/`, the merged key count is the *union* of the
-        # loader's own (post cross-loader-intersection) domains, not their sum.
+        # `tokens` merges user *and* item ids into one flat id space
         assert len(payloads["tokens"].tokens) == len(words.users | words.items)
         padded, _ = text_to_padded_ids(payloads["tokens"], max_len=3)
         assert padded.shape[0] == len(words.users | words.items)
@@ -463,9 +457,29 @@ class TestCrossLoaderIntersection:
 
         # Neither loader alone would produce this: ItemAttributes covers 1..30,
         # ChainedKG covers 21..50 -- only the 21..30 overlap should survive.
-        assert set(loader.dataframe["itemId"].unique()) == set(range(21, 31))
-        assert loader.side_information["ItemAttributes"].get_mapped()[1] == set(range(21, 31))
-        assert loader.side_information["ChainedKG"].get_mapped()[1] == set(range(21, 31))
+        expected = {str(i) for i in range(21, 31)}
+        assert set(loader.dataframe["itemId"].unique()) == expected
+        assert loader.side_information["ItemAttributes"].get_mapped()[1] == expected
+        assert loader.side_information["ChainedKG"].get_mapped()[1] == expected
+
+
+class TestCrossLoaderIntersectionFailures:
+
+    @pytest.mark.parametrize("config", [
+        # kg_train's entities match no item, through item_mapping or the identity bridge
+        {
+            "dataloader": "KGTriplesLoader",
+            "kg_train": path_joiner(data_folder, "kg_triples", "kg_train_direct_unmatched.txt"),
+            "item_mapping": path_joiner(data_folder, "kg_triples", "item_mapping_unmatched.tsv"),
+        },
+        {
+            "dataloader": "KGTriplesLoader",
+            "kg_train": path_joiner(data_folder, "kg_triples", "kg_train_direct.txt"),
+        },
+    ])
+    def test_loader_sharing_no_item_with_the_dataset_raises(self, config):
+        with pytest.raises(ValueError, match="shares no users or items with the dataset"):
+            get_loader(config)
 
 
 if __name__ == '__main__':

@@ -1,10 +1,8 @@
 from typing import Any, Dict, Tuple
-import numpy as np
 import pandas as pd
 
 from elliot.dataset.modular_loaders.abstract_loader import AbstractLoader
 from elliot.dataset.modular_loaders.build import rows_to_embedding_payload
-from elliot.dataset.modular_loaders.materialize import embedding_to_dense
 from elliot.dataset.modular_loaders.formats import EmbeddingPayload
 from elliot.utils.enums import AlignmentMode, EntityAxis, Materialization
 from elliot.utils.folder import path_joiner
@@ -39,7 +37,8 @@ class InteractionsTextualAttributes(AbstractLoader):
             path=self.interaction_ids,
             header=self._reader_config.header,
             sep=self._reader_config.sep,
-            encoding=self._reader_config.encoding
+            encoding=self._reader_config.encoding,
+            pandas_kwargs={"dtype": str}
         )
 
         # Sniff the per-interaction feature shape from one sample file
@@ -52,15 +51,6 @@ class InteractionsTextualAttributes(AbstractLoader):
         # Narrow the user/item domain to those actually referenced in an interaction
         self.users = self.users & set(self._interactions_df[0].unique().tolist())
         self.items = self.items & set(self._interactions_df[1].unique().tolist())
-
-    def get_all_features(self) -> np.ndarray:
-        """Dense `(n_interactions, dim)` matrix of interaction features, read through
-        `load()` so it honors `self.materialization`.
-
-        Returns:
-            np.ndarray: The dense interaction-features matrix.
-        """
-        return embedding_to_dense(self.load()["interaction_features"])
 
     def load(self) -> Dict[str, EmbeddingPayload]:
         """Build the per-interaction `EmbeddingPayload` via the shared

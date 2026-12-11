@@ -1,4 +1,4 @@
-from typing import Iterable, Optional, Tuple
+from typing import Iterable, Optional
 import ntpath
 import numpy as np
 import pandas as pd
@@ -32,7 +32,6 @@ class ProxyRecommender(BaseRecommender):
         self._public_item_map = getattr(self._interactions, "_i_map")
         self._private_user_map = getattr(self._interactions, "_users")
         self._private_item_map = getattr(self._interactions, "_items")
-        self._user_id_type, self._item_id_type = self._infer_public_id_types()
         self._train_dict = self._interactions.get_dict(private=True)
 
         self._seen_items = self._build_seen_items(self._train_dict)
@@ -143,27 +142,6 @@ class ProxyRecommender(BaseRecommender):
 
         return data
 
-    def _infer_public_id_types(self) -> Tuple[type, type]:
-        user_type = str
-        item_type = str
-        if self._public_user_map:
-            user_type = type(next(iter(self._public_user_map.keys())))
-        elif self._train_dict:
-            user_type = type(next(iter(self._train_dict.keys())))
-
-        if self._public_item_map:
-            item_type = type(next(iter(self._public_item_map.keys())))
-        elif self._train_dict:
-            for items in self._train_dict.values():
-                if items:
-                    if isinstance(items, dict):
-                        item_type = type(next(iter(items.keys())))
-                    else:
-                        item_type = type(next(iter(items)))
-                    break
-
-        return user_type, item_type
-
     def _select_columns(self, data: pd.DataFrame, user_col, item_col, score_col):
         missing = [col for col in (user_col, item_col) if col not in data.columns]
         # If there are missing columns among the ones provided by the user,
@@ -199,8 +177,7 @@ class ProxyRecommender(BaseRecommender):
             data = self._map_private_ids(data, "userId", self._private_user_map, "user")
             data = self._map_private_ids(data, "itemId", self._private_item_map, "item")
         else:
-            data = self._coerce_public_ids(data, "userId", self._user_id_type, "user")
-            data = self._coerce_public_ids(data, "itemId", self._item_id_type, "item")
+            # Public ids are strings, as read: match them as they are
             data = self._filter_unknown_public_ids(data)
         return data
 
@@ -236,33 +213,6 @@ class ProxyRecommender(BaseRecommender):
             )
         data = data.loc[valid].copy()
         data[col] = mapping_arr[series.loc[valid].to_numpy()]
-        return data
-
-    def _coerce_public_ids(self, data: pd.DataFrame, col: str, target_type: type, label: str) -> pd.DataFrame:
-        if target_type in (int, np.int32, np.int64) or np.issubdtype(target_type, np.integer):
-            series = pd.to_numeric(data[col], errors="coerce")
-            mask = series.notna()
-            if mask.sum() < len(data):
-                self.logger.warning(
-                    f"Dropping rows with invalid {label} ids",
-                    extra={"context": {"count": int(len(data) - mask.sum())}}
-                )
-            data = data.loc[mask].copy()
-            data[col] = series.loc[mask].astype(int)
-            return data
-        if target_type in (float, np.float32, np.float64) or np.issubdtype(target_type, np.floating):
-            series = pd.to_numeric(data[col], errors="coerce")
-            mask = series.notna()
-            if mask.sum() < len(data):
-                self.logger.warning(
-                    f"Dropping rows with invalid {label} ids",
-                    extra={"context": {"count": int(len(data) - mask.sum())}}
-                )
-            data = data.loc[mask].copy()
-            data[col] = series.loc[mask].astype(float)
-            return data
-
-        data[col] = data[col].astype(str)
         return data
 
     def _filter_unknown_public_ids(self, data: pd.DataFrame) -> pd.DataFrame:

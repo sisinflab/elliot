@@ -10,6 +10,8 @@ from elliot.utils.read import Reader
 
 
 class AbstractLoader(ABC):
+    """Base of every side-information loader."""
+
     provides: str  # e.g., "item_features", "user_features", "kg_edges"
     entity_axis: Dict[str, EntityAxis] = {}
     format: str  # e.g., "sparse", "dense", "graph"

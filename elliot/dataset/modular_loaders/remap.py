@@ -50,7 +50,7 @@ def remap_embedding_payload(payload: EmbeddingPayload, inv_mapping: List[Any]) -
     if missing:
         raise KeyError(
             f"{len(missing)} id(s) from this fold are not covered by the loader's "
-            f"payload domain (e.g. {missing[:5]}) -- discover()/filter() should "
+            f"payload domain (e.g. {missing[:5]}) - discover()/filter() should "
             f"already guarantee every fold's users/items are covered; this signals a "
             f"domain-intersection bug."
         )

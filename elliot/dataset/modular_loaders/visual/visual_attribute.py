@@ -1,10 +1,8 @@
 from typing import Any, Dict, Optional, Tuple, Union
 from ast import literal_eval
-import numpy as np
 
 from elliot.dataset.modular_loaders.abstract_loader import AbstractLoader
 from elliot.dataset.modular_loaders.build import npy_folder_to_embedding_payload, public_id_map
-from elliot.dataset.modular_loaders.materialize import embedding_to_dense
 from elliot.dataset.modular_loaders.formats import EmbeddingPayload
 from elliot.utils.enums import AlignmentMode, EntityAxis, Materialization
 from elliot.utils.registry import side_info_registry
@@ -41,7 +39,7 @@ class VisualAttribute(AbstractLoader):
         self._visual_features_shape: Optional[int] = None
         self._visual_pca_features_shape: Optional[int] = None
         self._visual_feat_map_features_shape: Optional[Tuple[int, ...]] = None
-        self._item_mapping: Dict[int, int] = {}
+        self._item_mapping: Dict[str, int] = {}
 
         # Parse the configured "(h, w)"-style string into an actual tuple
         if self.image_size_tuple is not None:
@@ -82,43 +80,6 @@ class VisualAttribute(AbstractLoader):
 
         self.items = self.items & items
 
-    def get_all_features(self) -> np.ndarray:
-        """Alias for `get_all_visual_features`.
-
-        Returns:
-            np.ndarray: The dense raw-visual-features matrix.
-        """
-        return self.get_all_visual_features()
-
-    def get_all_visual_features(self) -> np.ndarray:
-        """Dense `(n_items, dim)` matrix of raw visual features, read through `load()`
-        so it honors `self.materialization` (and the correctly re-indexed, post-filter
-        `id_map` it builds) exactly like every other consumer of this loader's payload,
-        rather than re-reading files by hand against the *pre-filter* `item_mapping`.
-
-        Returns:
-            np.ndarray: The dense raw-visual-features matrix.
-        """
-        return embedding_to_dense(self.load()["visual_features"])
-
-    def get_all_visual_pca_features(self) -> np.ndarray:
-        """Dense `(n_items, dim)` matrix of PCA-reduced visual features, read
-        through `load()` (see `get_all_visual_features`).
-
-        Returns:
-            np.ndarray: The dense PCA-visual-features matrix.
-        """
-        return embedding_to_dense(self.load()["visual_pca_features"])
-
-    def get_all_visual_feat_map_features(self) -> np.ndarray:
-        """Dense feature-map visual features, read through `load()` (see
-        `get_all_visual_features`).
-
-        Returns:
-            np.ndarray: The dense visual-feature-map matrix.
-        """
-        return embedding_to_dense(self.load()["visual_feat_map_features"])
-
     def load(self) -> Dict[str, EmbeddingPayload]:
         """Materialize the configured visual feature source(s) (raw/PCA/feature-map)
         into `EmbeddingPayload`s, one named entry per configured folder, via the shared
@@ -127,9 +88,7 @@ class VisualAttribute(AbstractLoader):
         registered default), each payload exposes a `row_loader` instead of a fully
         materialized matrix, so a consumer like VBPR/VNPR/DeepStyle/ACF/DVBPR can keep
         reading one `.npy` file per item on demand during batch sampling; with `MEMORY`
-        each payload is a fully materialized dense matrix instead. `get_all_visual_*`
-        go through this same method (via `embedding_to_dense`), so they honor whatever
-        `materialization` is configured too.
+        each payload is a fully materialized dense matrix instead.
 
         Returns:
             Dict[str, EmbeddingPayload]: The configured `visual_features`/

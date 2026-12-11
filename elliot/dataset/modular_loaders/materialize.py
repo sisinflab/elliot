@@ -4,7 +4,7 @@ compute with. None of these touch the filesystem or build a payload themselves -
 `.build` for that half of the pipeline.
 """
 
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Iterable, Optional, Tuple, Union
 import numpy as np
 import scipy.sparse as sp
 import torch
@@ -96,39 +96,6 @@ def embedding_to_tensor(
     dense = embedding_to_dense(payload, ids=ids)
     tensor = torch.as_tensor(dense, dtype=torch.float32)
     return tensor.to(device) if device is not None else tensor
-
-
-def feature_map_to_sparse(
-    feature_map: Dict[Any, List[Any]],
-    id_map: Dict[Any, int],
-    n_cols: int,
-) -> sp.csr_matrix:
-    """Build a one-hot `(len(id_map), n_cols)` sparse matrix from a categorical
-    multi-hot feature map (`dict[id -> list[feature id]]`) plus a row-id index - the
-    pattern duplicated today across `AttributeItemKNN`/`AttributeUserKNN`/`VSM`/`FM`.
-
-    Args:
-        feature_map (Dict[Any, List[Any]]): Mapping from an id to its list of
-            (already contiguous) feature ids.
-        id_map (Dict[Any, int]): Mapping from a domain id to its row index.
-        n_cols (int): Number of columns (distinct feature ids) in the matrix.
-
-    Returns:
-        sp.csr_matrix: The one-hot sparse matrix.
-    """
-    rows, cols = [], []
-    for entity_id, feature_ids in feature_map.items():
-        # Skip ids outside id_map (e.g. filtered out of the domain)
-        row = id_map.get(entity_id)
-        if row is None:
-            continue
-        for f in feature_ids:
-            rows.append(row)
-            cols.append(f)
-
-    # One-hot: every (row, feature) pair gets weight 1.0
-    data = np.ones(len(rows), dtype=np.float32)
-    return sp.csr_matrix((data, (rows, cols)), shape=(len(id_map), n_cols))
 
 
 def text_to_padded_ids(payload: TextPayload, max_len: int, pad_value: int = 0):

@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict
 
 from elliot.dataset.modular_loaders.abstract_loader import AbstractLoader
 from elliot.dataset.modular_loaders.build import (
@@ -36,27 +36,6 @@ class ItemItem(AbstractLoader):
 
         # Narrow the item domain to ids actually referenced in the similarity file
         self.items = self.items & pairwise_ids_from_raw(self._raw)
-
-    def get_all_features(self, public_items: Dict[Any, int]) -> Tuple[List[int], List[int]]:
-        """Return the item-item edge list (row, col) as public item indices.
-
-        Args:
-            public_items (Dict[Any, int]): Mapping from item id to public index.
-
-        Returns:
-            Tuple[List[int], List[int]]: Parallel (row, col) public index lists, one
-                entry per item-item edge.
-        """
-        rows_ii, cols_ii = [], []
-
-        # Coerce numeric-looking string keys back to int ids before the lookup
-        for k, v in self._raw.items():
-            for val in v:
-                rows_ii.append(public_items[k if not k.isdigit() else int(k)])
-                cols_ii.append(public_items[val])
-
-
-        return rows_ii, cols_ii
 
     def load(self) -> Dict[str, EmbeddingPayload]:
         """Build the `item_similarity` payload from `self._raw`.

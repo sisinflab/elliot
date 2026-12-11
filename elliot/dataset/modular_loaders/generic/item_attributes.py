@@ -13,7 +13,12 @@ from elliot.utils.registry import side_info_registry
     entity_axis={"item_features": EntityAxis.ITEM}
 )
 class ItemAttributes(AbstractLoader):
-    """Categorical item features from a flat `item -> [feature id, ...]` map file."""
+    """Categorical item features from a flat `item -> [feature, ...]` map file.
+
+    Each feature is an opaque token, read as a string: a numeric id (`26`) or a name
+    (`decade:1990s`) alike, since `load()` re-indexes the distinct features into
+    contiguous columns anyway (named after the tokens, see `EmbeddingPayload.col_ids`).
+    """
 
     attribute_file: str
 
@@ -21,14 +26,15 @@ class ItemAttributes(AbstractLoader):
         super().__init__(**params)
 
         # Initializing variables
-        self._map: Dict[int, List[int]] = {}
+        self._map: Dict[str, List[str]] = {}
 
+        # Deduplicated, sorted feature tokens, skipping empty ones (e.g. a trailing
+        # separator) and stripping surrounding whitespace (e.g. a CRLF line's "\r")
         self._map = self.reader.read_key_value_lines(
             path=self.attribute_file,
             sep=self._reader_config.sep,
             encoding=self._reader_config.encoding,
-            key_fn=int,
-            value_fn=lambda rest: list(set([int(x) for x in rest]))
+            value_fn=lambda rest: sorted({x.strip() for x in rest if x.strip()})
         )
 
         # Narrow the item domain to items with at least one feature

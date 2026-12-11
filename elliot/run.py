@@ -95,15 +95,12 @@ def run_experiment(config_path: str = "", config_overrides: Optional[List[str]] 
 
         all_trials = {}
 
-        # Precompute, for every side-info loader, how many of the models configured
-        # for this run declare it via `_loaders` -- `marked_as_done()` below decrements
-        # this per model once it's done with every one of its folds, so a loader's
-        # cached payload is released as soon as (and only once) nothing else in the
-        # run still needs it. Safe now that `loader.side_information` is a single
-        # object shared across every fold rather than replicated per fold.
+        # Precompute, for every side-info loader, how many of the models 
+        # configured for this run declare it via `loaders`
         if loader.side_information:
             loader.side_information.mapped_uses(
-                model_registry.get_class(model_name) for model_name in config.models
+                name for model_name in config.models
+                for name in model_registry.get_class(model_name).loaders
             )
 
         for model_name, model_config in config.models.items():

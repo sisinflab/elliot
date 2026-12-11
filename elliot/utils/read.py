@@ -799,8 +799,9 @@ class Reader:
 
     def discover_npy_ids(
         self, folder_path: Optional[str]
-    ) -> Tuple[Set[int], Dict[int, int], Optional[Tuple[int, ...]]]:
-        """List a folder holding one `.npy` file per id (filename stem = id).
+    ) -> Tuple[Set[str], Dict[str, int], Optional[Tuple[int, ...]]]:
+        """List a folder holding one `.npy` file per id (filename stem = id, kept as
+        the string it is, like every public id).
 
         Returns the id set, an `id -> row index` map (row order = sorted id order), and
         the per-id array shape, sniffed via `peek_npy_shape` so id-discovery never pulls
@@ -811,13 +812,13 @@ class Reader:
             folder_path (str, optional): Path to the folder of `.npy` files.
 
         Returns:
-            Tuple[Set[int], Dict[int, int], Optional[Tuple[int, ...]]]: `(ids, id_map, shape)`.
+            Tuple[Set[str], Dict[str, int], Optional[Tuple[int, ...]]]: `(ids, id_map, shape)`.
         """
         if not folder_path:
             return set(), {}, None
 
         files = self.read_folder(folder_path)
-        ids = {int(file_name(f)) for f in files}
+        ids = {file_name(f) for f in files}
         id_map = {entity_id: idx for idx, entity_id in enumerate(sorted(ids))}
         shape = self.peek_npy_shape(files[0]) if files else None
         return ids, id_map, shape

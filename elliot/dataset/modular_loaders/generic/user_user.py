@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict
 
 from elliot.dataset.modular_loaders.abstract_loader import AbstractLoader
 from elliot.dataset.modular_loaders.build import (
@@ -36,26 +36,6 @@ class UserUser(AbstractLoader):
 
         # Narrow the user domain to ids actually referenced in the similarity file
         self.users = self.users & pairwise_ids_from_raw(self._raw)
-
-    def get_all_features(self, public_users: Dict[Any, int]) -> Tuple[List[int], List[int]]:
-        """Return the user-user edge list (row, col) as public user indices.
-
-        Args:
-            public_users (Dict[Any, int]): Mapping from user id to public index.
-
-        Returns:
-            Tuple[List[int], List[int]]: Parallel (row, col) public index lists, one
-                entry per user-user edge.
-        """
-        rows_uu, cols_uu = [], []
-
-        # Coerce numeric-looking string keys back to int ids before the lookup
-        for k, v in self._raw.items():
-            for val in v:
-                rows_uu.append(public_users[k if not k.isdigit() else int(k)])
-                cols_uu.append(public_users[val])
-
-        return rows_uu, cols_uu
 
     def load(self) -> Dict[str, EmbeddingPayload]:
         """Build the `user_similarity` payload from `self._raw`.

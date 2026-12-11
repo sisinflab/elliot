@@ -48,10 +48,7 @@ def _load_kg_data():
             "data_config": {
                 "strategy": "dataset",
                 "dataset_path": dataset_path(),
-                "reader": {
-                    "header": True,
-                    "dtypes": {"user_id_type": "int", "item_id_type": "int"}
-                },
+                "reader": {"header": True},
                 "side_information": {
                     "dataloader": "KGTriplesLoader",
                     "kg_train": path_joiner(kg_path, "kg_train_direct.txt"),

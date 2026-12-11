@@ -63,6 +63,10 @@ class AbstractTrainer(ABC):
             raise ValueError(f"The first validation epoch ({self.model_config.meta.validation_rate}) "
                              f"is later than the overall number of epochs ({self.model_config.epochs}).")
 
+        # Evaluation batch size, set here since it is part of the name
+        if self.model_config.eval_batch_size is None:
+            self.model_config.eval_batch_size = self.model_config.batch_size
+
         # Early stopping
         self._early_stopping = EarlyStopping(self.model_config.early_stopping)
 
@@ -167,9 +171,6 @@ class AbstractTrainer(ABC):
         return self.get_report(self._val_results[best], evaluation_set)
 
     def evaluate(self, dataset: DataSet, it=None, evaluation_set="test"):
-        if self.model_config.eval_batch_size is None:
-            self.model_config.eval_batch_size = self.model_config.batch_size
-
         dataloader = dataset.protocol.get_eval_dataloader(
             batch_size=self.model_config.eval_batch_size,
             session_strategy=self.model_config.meta.session_strategy

@@ -119,11 +119,11 @@ class EvalTargets:
             skip_fn=lambda line: not line.strip() or line.lstrip().startswith("#")
         ))
 
-        # Map the ids to private indices, whatever their public type
+        # Map the ids to private indices (public ids are already strings)
         if config.id_space == "private":
             to_private = {str(idx): idx for idx in self._u_map.values()}
         else:
-            to_private = {str(user): idx for user, idx in self._u_map.items()}
+            to_private = self._u_map
         users = {to_private[t] for t in tokens if t in to_private}
 
         if len(users) < len(tokens):

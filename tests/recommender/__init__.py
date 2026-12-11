@@ -17,3 +17,28 @@ params_early_stopping_fail = {
         }
     )
 }
+
+
+# Similarity
+
+params_similarity_fail = {
+    "invalid": generate_param_combinations(
+        ["similarity"],
+        {
+            "similarity": ["invalid", "chi2", 3]
+        }
+    )
+}
+
+
+# BM25
+
+params_bm25_fail = {
+    "invalid": generate_param_combinations(
+        ["k1", "b"],
+        {
+            "k1": [0, -1.2],
+            "b": [-0.1, 1.5]
+        }
+    )
+}

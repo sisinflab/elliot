@@ -1,1 +1,1 @@
-from .VSM import VSM
+from .vsm import VSM

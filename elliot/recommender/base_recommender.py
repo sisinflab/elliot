@@ -3,6 +3,7 @@ import inspect
 import random
 import logging as pylog
 import numpy as np
+import scipy.sparse as sp
 import torch
 from torch import nn, Tensor
 from torch.utils.data import DataLoader
@@ -68,6 +69,19 @@ class AbstractRecommender(ABC):
             )
 
         self.model_config.name = self.name
+
+    def __init_subclass__(cls, **kwargs):
+        """Add to the annotations of the subclass the hyperparameters it
+        inherits from the other recommenders, so it declares only its own."""
+        super().__init_subclass__(**kwargs)
+
+        annotations = dict(cls.__dict__.get("__annotations__", {}))
+        for base in cls.__mro__[1:]:
+            if issubclass(base, AbstractRecommender) and base is not AbstractRecommender:
+                for name, hint in base.__dict__.get("__annotations__", {}).items():
+                    if not name.startswith("_"):
+                        annotations.setdefault(name, hint)
+        cls.__annotations__ = annotations
 
     @property
     def name(self):
@@ -207,12 +221,31 @@ class BaseRecommender(AbstractRecommender):
                 init_func(m, **kwargs)
 
     def get_model_state(self):
-        return {p: getattr(self, p) for p in self.params_to_save}
+        state = {}
+        for p in self.params_to_save:
+            value = getattr(self, p)
+            # Sparse matrices are stored as torch tensors, loadable with `weights_only=True`
+            if sp.issparse(value):
+                value = value.tocsr()
+                value = torch.sparse_csr_tensor(
+                    torch.from_numpy(value.indptr),
+                    torch.from_numpy(value.indices),
+                    torch.from_numpy(value.data),
+                    size=value.shape
+                )
+            state[p] = value
+        return state
 
     def set_model_state(self, checkpoint):
-        for k, v in checkpoint:
-            if k in self.params_to_save:
-                setattr(self, k, v)
+        for k, v in checkpoint.items():
+            if k not in self.params_to_save:
+                continue
+            if isinstance(v, Tensor) and v.layout == torch.sparse_csr:
+                v = sp.csr_matrix(
+                    (v.values().numpy(), v.col_indices().numpy(), v.crow_indices().numpy()),
+                    shape=tuple(v.shape)
+                )
+            setattr(self, k, v)
 
     def get_training_dataloader(self, batch_size):
         if self.sampler_config:
@@ -505,8 +538,8 @@ class KnowledgeAwareRecommender(GeneralRecommender):
 
 
 class SequentialRecommender(GeneralRecommender):
-    """Base class for sequential/session-based models."""
-    max_seq_len: int
+    """Base class for sequential/session-based models, each declaring the
+    `max_seq_len` hyperparameter read by the evaluation collector."""
 
     def __init__(
         self,

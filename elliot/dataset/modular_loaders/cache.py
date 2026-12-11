@@ -1,4 +1,4 @@
-from typing import Dict, Iterable, Iterator, Optional, Type
+from typing import Dict, Iterable, Iterator, Optional
 import weakref
 from collections.abc import Mapping
 
@@ -63,21 +63,20 @@ class SideInformation(Mapping):
         if owners is not None:
             owners.add(owner)
 
-    def mapped_uses(self, model_classes: Iterable[Type]):
-        """Precompute, for every loader, how many of the given model classes declare
-        it via their `_loaders` class attribute. Call once, before any model runs
-        (typically with every model configured for this experiment).
+    def mapped_uses(self, loader_names: Iterable[str]):
+        """Precompute, for every loader, how many models declare it. Call once,
+        before any model runs (typically with the loaders of every model configured
+        for this experiment).
 
         Args:
-            model_classes (Iterable[Type]): The model classes configured for this
-                experiment.
+            loader_names (Iterable[str]): The loaders declared by the configured
+                models, one entry per model declaring it.
         """
         # Tally how many configured models declare each loader
         counts = {name: 0 for name in self._loaders}
-        for model_cls in model_classes:
-            for loader_name in getattr(model_cls, "_loaders", []):
-                if loader_name in counts:
-                    counts[loader_name] += 1
+        for loader_name in loader_names:
+            if loader_name in counts:
+                counts[loader_name] += 1
         self._remaining_uses = counts
 
     def marked_as_done(self, name: str):

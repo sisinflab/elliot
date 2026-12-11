@@ -8,36 +8,50 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 import numpy as np
 import scipy.sparse as sp
 
-from elliot.dataset.modular_loaders.materialize import feature_map_to_sparse
 from elliot.dataset.modular_loaders.formats import EmbeddingPayload, GraphPayload
 from elliot.utils.enums import Materialization
 from elliot.utils.folder import path_joiner
 from elliot.utils.read import Reader
 
 
+def id_sort_key(entity_id: Any) -> Tuple[int, Any]:
+    """Natural sort key for a string id: numeric ids (`"2"`, `"10"`) sort by their
+    integer value and before every non-numeric id, which sort lexicographically - so
+    `"2" < "10"`, as a numeric KG dump expects. Only orders ids: their identity is
+    always the plain string (see `AbstractLoader`).
+
+    Args:
+        entity_id (Any): The id to sort.
+
+    Returns:
+        Tuple[int, Any]: The sort key.
+    """
+    s = str(entity_id)
+    return (0, int(s)) if s.isdigit() else (1, s)
+
+
 def public_id_map(ids: Iterable[Any], priority: Optional[Iterable[Any]] = None) -> Dict[Any, int]:
     """Assign a deterministic `0..n-1` row index to every id in `ids`. With no
-    `priority`, ids are indexed in plain sorted order. With `priority`, the ids in
-    it (deduped, order preserved, anything not in `ids` dropped) get the lowest
-    indices first, in that order; every other id follows, in sorted order - e.g. so
-    an item's KG entity always gets a lower id than any other KG entity, the
-    convention KGIN's own dataset dumps use (see `kg.kg_triples.KGTriplesLoader`).
+    `priority`, ids are indexed in natural sorted order (see `id_sort_key`). With
+    `priority`, the ids in it (deduped, order preserved, anything not in `ids`
+    dropped) get the lowest indices first, in that order; every other id follows, in
+    natural sorted order - e.g. so an item's KG entity always gets a lower id than
+    any other KG entity.
 
     Args:
         ids (Iterable[Any]): The domain ids to index.
         priority (Iterable[Any], optional): Ids to place first, in this order.
-            Defaults to None, indexing every id in plain sorted order.
+            Defaults to None, indexing every id in natural sorted order.
 
     Returns:
         Dict[Any, int]: Mapping from a domain id to its row index.
     """
     ids = set(ids)
     if not priority:
-        ids = ids if all(isinstance(x, str) for x in ids) else sorted(ids)
-        return {entity_id: idx for idx, entity_id in enumerate(ids)}
+        return {entity_id: idx for idx, entity_id in enumerate(sorted(ids, key=id_sort_key))}
 
     priority_ids = list(dict.fromkeys(i for i in priority if i in ids))
-    remaining_ids = sorted(ids - set(priority_ids))
+    remaining_ids = sorted(ids - set(priority_ids), key=id_sort_key)
 
     id_map = {entity_id: idx for idx, entity_id in enumerate(priority_ids)}
     id_map.update({entity_id: idx + len(priority_ids) for idx, entity_id in enumerate(remaining_ids)})
@@ -110,7 +124,7 @@ def rows_to_embedding_payload(
 
 def npy_folder_to_embedding_payload(
     folder_path: str,
-    id_map: Dict[int, int],
+    id_map: Dict[str, int],
     shape: Optional[Tuple[int, ...]],
     materialization: Materialization = Materialization.MMAP,
     reader: Optional[Reader] = None,
@@ -124,7 +138,7 @@ def npy_folder_to_embedding_payload(
     Args:
         folder_path (str): Path to the folder holding one `.npy` file per id
             (filename stem = id).
-        id_map (Dict[int, int]): Mapping from a domain id to its row index.
+        id_map (Dict[str, int]): Mapping from a domain id to its row index.
         shape (Tuple[int, ...], optional): Per-row shape of the payload (excluding
             the leading id dimension), or None if unknown.
         materialization (Materialization): Materialization strategy controlling
@@ -143,6 +157,38 @@ def npy_folder_to_embedding_payload(
         return _reader.read_npy(path_joiner(_folder, f"{entity_id}.npy"), mmap_mode=mmap_mode)
 
     return rows_to_embedding_payload(materialization, id_map, shape, row_reader)
+
+
+def feature_map_to_sparse(
+    feature_map: Dict[Any, List[Any]],
+    id_map: Dict[Any, int],
+    n_cols: int,
+) -> sp.csr_matrix:
+    """Build a one-hot `(len(id_map), n_cols)` sparse matrix from a categorical
+    multi-hot feature map (`dict[id -> list[feature id]]`) plus a row-id index.
+
+    Args:
+        feature_map (Dict[Any, List[Any]]): Mapping from an id to its list of
+            (already contiguous) feature ids.
+        id_map (Dict[Any, int]): Mapping from a domain id to its row index.
+        n_cols (int): Number of columns (distinct feature ids) in the matrix.
+
+    Returns:
+        sp.csr_matrix: The one-hot sparse matrix.
+    """
+    rows, cols = [], []
+    for entity_id, feature_ids in feature_map.items():
+        # Skip ids outside id_map (e.g. filtered out of the domain)
+        row = id_map.get(entity_id)
+        if row is None:
+            continue
+        for f in feature_ids:
+            rows.append(row)
+            cols.append(f)
+
+    # One-hot: every (row, feature) pair gets weight 1.0
+    data = np.ones(len(rows), dtype=np.float32)
+    return sp.csr_matrix((data, (rows, cols)), shape=(len(id_map), n_cols))
 
 
 def raw_feature_map_to_embedding_payload(feature_map: Dict[Any, List[Any]], items: Iterable[Any]) -> EmbeddingPayload:
@@ -179,32 +225,7 @@ def raw_feature_map_to_embedding_payload(feature_map: Dict[Any, List[Any]], item
     )
 
 
-def coerce_id(key: Any) -> Any:
-    """Coerce a raw string (or JSON key/value) into the same id type
-    `Reader.read_mapping`-style id sets use: `int` when possible (even via a
-    `"1.0"`-style float string), else the original string. Shared by every reader that
-    doesn't know upfront whether the raw ids it's parsing are numeric (matching an
-    existing `int`-typed user/item domain) or opaque strings (e.g. KG URIs) -
-    `pairwise_raw_to_embedding_payload`, `pairwise_ids_from_raw`, and the KG triples
-    loaders (`kg.kg_triples`).
-
-    Args:
-        key (Any): The raw JSON key/value or string token to coerce.
-
-    Returns:
-        Any: The coerced id, as `int` when possible, else the original string.
-    """
-    s = str(key)
-    try:
-        return int(s)
-    except ValueError:
-        try:
-            return int(float(s))
-        except ValueError:
-            return s
-
-
-def pairwise_ids_from_raw(raw: Dict[str, Any]) -> Set[Any]:
+def pairwise_ids_from_raw(raw: Dict[str, Any]) -> Set[str]:
     """Collect the full id domain referenced by a pairwise JSON dict (item-item/
     user-user similarity or sentiment, already parsed via `Reader.read_json`), in
     either of the two raw layouts `pairwise_raw_to_embedding_payload` understands,
@@ -216,28 +237,29 @@ def pairwise_ids_from_raw(raw: Dict[str, Any]) -> Set[Any]:
             in either of the two supported layouts (see `pairwise_raw_to_embedding_payload`).
 
     Returns:
-        Set[Any]: The full id domain referenced by `raw`.
+        Set[str]: The full id domain referenced by `raw`, every id as a string (see
+            `AbstractLoader`).
     """
     ids: Set[Any] = set()
     for key, value in raw.items():
         # Adjacency-list entry: collect the source id and every target id
         if isinstance(value, list):
-            ids.add(coerce_id(key))
-            ids.update(coerce_id(v) for v in value)
+            ids.add(str(key))
+            ids.update(str(v) for v in value)
 
         # Weighted-pair-key entry: split "a_b" into its two ids
         else:
             a_key, b_key = str(key).split("_", 1)
-            ids.add(coerce_id(a_key))
-            ids.add(coerce_id(b_key))
+            ids.add(a_key)
+            ids.add(b_key)
 
     return ids
 
 
-def pairwise_raw_to_embedding_payload(raw: Dict[str, Any], id_map: Dict[Any, int]) -> EmbeddingPayload:
+def pairwise_raw_to_embedding_payload(raw: Dict[str, Any], id_map: Dict[str, int]) -> EmbeddingPayload:
     """Build a square pairwise `EmbeddingPayload` (item-item/user-user similarity or
     sentiment) from a dict already parsed (via `Reader.read_json`) from either of the
-    two raw layouts used across Elliot's pairwise loaders - told apart per-entry by the
+    two raw layouts used across the pairwise loaders - told apart per-entry by the
     value's type, so both can even coexist in the same file:
 
     - adjacency-list: `{"a": ["b", "c"]}` (unweighted, edge weight defaults to `1.0`)
@@ -246,7 +268,7 @@ def pairwise_raw_to_embedding_payload(raw: Dict[str, Any], id_map: Dict[Any, int
     Args:
         raw (Dict[str, Any]): Raw pairwise dict, already parsed via `Reader.read_json`,
             in either of the two supported layouts.
-        id_map (Dict[Any, int]): Mapping from a domain id to its row index.
+        id_map (Dict[str, int]): Mapping from a domain id to its row index.
 
     Returns:
         EmbeddingPayload: The square pairwise payload.
@@ -255,11 +277,11 @@ def pairwise_raw_to_embedding_payload(raw: Dict[str, Any], id_map: Dict[Any, int
     for key, value in raw.items():
         # Adjacency-list entry: unweighted edges, weight defaults to 1.0
         if isinstance(value, list):
-            src = coerce_id(key)
+            src = str(key)
             if src not in id_map:
                 continue
             for dst_key in value:
-                dst = coerce_id(dst_key)
+                dst = str(dst_key)
                 if dst not in id_map:
                     continue
                 rows.append(id_map[src])
@@ -269,7 +291,7 @@ def pairwise_raw_to_embedding_payload(raw: Dict[str, Any], id_map: Dict[Any, int
         # Weighted-pair-key entry: explicit float weight
         else:
             a_key, b_key = str(key).split("_", 1)
-            src, dst = coerce_id(a_key), coerce_id(b_key)
+            src, dst = a_key, b_key
             if src not in id_map or dst not in id_map:
                 continue
             rows.append(id_map[src])
@@ -354,9 +376,10 @@ def triples_to_graph_payload(
     Returns:
         GraphPayload: The vectorized triples.
     """
-    heads = [entity2id[s] if remap_entity else s for s, _, _ in triples]
-    relations = [relation2id[p] if remap_relation else p for _, p, _ in triples]
-    tails = [entity2id[o] if remap_entity else o for _, _, o in triples]
+    # Without remapping, the triples already hold the final ids, as numeric strings
+    heads = [entity2id[s] if remap_entity else int(s) for s, _, _ in triples]
+    relations = [relation2id[p] if remap_relation else int(p) for _, p, _ in triples]
+    tails = [entity2id[o] if remap_entity else int(o) for _, _, o in triples]
 
     # Vectorize each triple's (head, relation, tail) into parallel int-id arrays
     heads = np.array(heads, dtype=np.int64)
@@ -365,12 +388,12 @@ def triples_to_graph_payload(
 
     # Build final id -> raw KG entity id mapping only if raw KG entity ids are provided
     id2entity = (
-        None if all(coerce_id(raw_id) == coerce_id(final_id) for raw_id, final_id in entity2id.items())
-        else {final_id: raw_id for raw_id, final_id in entity2id.items()}
+        None if all(str(raw_id) == str(final_id) for raw_id, final_id in entity2id.items())
+        else {int(final_id): raw_id for raw_id, final_id in entity2id.items()}
     )
     id2relation = (
-        None if all(coerce_id(raw_id) == coerce_id(final_id) for raw_id, final_id in relation2id.items())
-        else {final_id: raw_id for raw_id, final_id in relation2id.items()}
+        None if all(str(raw_id) == str(final_id) for raw_id, final_id in relation2id.items())
+        else {int(final_id): raw_id for raw_id, final_id in relation2id.items()}
     )
 
     return GraphPayload(

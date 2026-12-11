@@ -30,7 +30,7 @@ class ChainedKG(AbstractLoader):
         super().__init__(**params)
 
         # Initializing variables
-        self._map: Dict[int, List[int]] = {}
+        self._map: Dict[str, List[int]] = {}
         self._feature_names: Dict[int, Any] = {}
         self._property_list: List[str] = []
 
@@ -38,7 +38,6 @@ class ChainedKG(AbstractLoader):
             path=self.map,
             sep=self._reader_config.sep,
             encoding=self._reader_config.encoding,
-            key_fn=int,
             value_fn=lambda rest: list(set([int(x) for x in rest]))
         )
 

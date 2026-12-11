@@ -147,13 +147,6 @@ class TestNamespace:
         assert model_config.meta.validation_metric == "nDCG@10"
         assert model_config.early_stopping.monitor == "nDCG@10"
 
-        # TODO: Put the following in the hyperoptimization tests
-        # model_ns, space, max_evals, opt_alg = payload
-        # assert hasattr(model_ns, "neighbors")
-        # assert "neighbors" in space
-        # assert max_evals >= 1
-        # assert opt_alg is not None
-
     def test_evaluation_target(self):
         config_data = _sample_config({
             "splitting": {
@@ -221,6 +214,21 @@ class TestNamespace:
         expected_path = path_absolute(path_joiner(parent_dir(config_path), "users.tsv"))
         assert config.evaluation.protocol.user_filter.path == expected_path
         assert config.evaluation.protocol.user_filter.id_space == "private"
+
+    @pytest.mark.parametrize("sequential, reader, expected", [
+        (False, {}, {"userId": "string", "itemId": "string", "rating": "float", "timestamp": "float"}),
+        (True, {}, {"userId": "string"}),
+        (True, {"format": "inline"}, {"userId": "string", "sequence": "string", "timestamp": "float"}),
+    ])
+    def test_fixed_column_dtypes(self, sequential, reader, expected):
+        config_data = _sample_config()
+        data_config = config_data["experiment"]["data_config"]
+        data_config["sequential"] = sequential
+        data_config["reader"] = reader
+
+        config = build_namespace(config_path=config_path, config_data=config_data)
+
+        assert config.data_config.reader.column_dtypes() == expected
 
 
 class TestNamespaceFailures:

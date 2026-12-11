@@ -361,6 +361,10 @@ class DataSetLoader:
         train/eval data and every configured loader's own discovered domain.
         Every loader, and the shared dataframe itself (via `self._users`/`self._items`,
         consumed by `_filter_users_and_items`), end up aligned to this same intersection.
+
+        Raises:
+            ValueError: If `users` or `items` become empty after intersecting with a 
+                loader's own domain.
         """
         if not self.side_information:
             return
@@ -372,7 +376,12 @@ class DataSetLoader:
             mapped_users, mapped_items = side_obj.get_mapped()
             users &= mapped_users
             items &= mapped_items
-
+            if not users or not items:
+                raise ValueError(
+                    f"Side-information loader '{side_obj.name}' shares no users or items with "
+                    f"the dataset: check its file paths, and that its users or items ids are "
+                    f"written exactly as in the dataset (ids are matched as strings)."
+                )
         self._users, self._items = users, items
 
         # Propagate the final intersection back to each loader

@@ -254,8 +254,8 @@ class TestDiscoverNpyIds:
     def test_lists_ids_and_sniffs_shape(self):
         ids, id_map, shape = reader.discover_npy_ids(reader_path(folder="npy"))
 
-        assert ids == {1, 2}
-        assert set(id_map.keys()) == {1, 2}
+        assert ids == {"1", "2"}
+        assert set(id_map.keys()) == {"1", "2"}
         assert shape == (2,)
 
     def test_falsy_folder_returns_empty(self):
