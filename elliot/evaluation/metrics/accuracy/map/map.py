@@ -7,7 +7,6 @@ __version__ = '0.3.1'
 __author__ = 'Vito Walter Anelli, Claudio Pomo'
 __email__ = 'vitowalter.anelli@poliba.it, claudio.pomo@poliba.it'
 
-import numpy as np
 from elliot.evaluation.metrics.base_metric import BaseMetric
 
 
@@ -66,18 +65,19 @@ class MAP(BaseMetric):
         :param user_relevant_items: list of user relevant items in the form [item1,...]
         :return: the value of the Precision metric for the specific user
         """
-        return np.average([MAP.__user_precision(user_recommendations[:cutoff], (n+1), user_relevant_items) for n in range(cutoff)])
+        relevant = set(user_relevant_items)
+        normalizer = min(len(relevant), cutoff)
+        if normalizer <= 0:
+            return 0.0
 
-    @staticmethod
-    def __user_precision(user_recommendations, cutoff, user_relevant_items):
-        """
-        Per User Precision
-        :param user_recommendations: list of user recommendation in the form [(item1,value1),...]
-        :param cutoff: numerical threshold to limit the recommendation list
-        :param user_relevant_items: list of user relevant items in the form [item1,...]
-        :return: the value of the Precision metric for the specific user
-        """
-        return sum([1 for i in user_recommendations[:cutoff] if i[0] in user_relevant_items]) / cutoff
+        hits = 0
+        precision_sum = 0.0
+        for rank, (item, _) in enumerate(user_recommendations[:cutoff], start=1):
+            if item in relevant:
+                relevant.remove(item)
+                hits += 1
+                precision_sum += hits / rank
+        return precision_sum / normalizer
 
     # def eval(self):
     #     """
