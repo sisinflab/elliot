@@ -1,1 +1,1 @@
-from .visual_attribute import VisualAttribute
+from .visual_attributes import VisualAttributes

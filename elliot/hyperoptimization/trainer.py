@@ -1,26 +1,25 @@
 import copy
-import inspect
 import random
-import logging as pylog
 import time
 
 import torch
 import numpy as np
 from collections.abc import Sized
 from functools import cached_property
-from typing import Callable
+from typing import Callable, TYPE_CHECKING
 from tqdm import tqdm
 
 from elliot.namespace import RecommenderConfig, ExperimentConfig, split_metric, MINIMIZED_METRICS
 from elliot.dataset import DataSet
 from elliot.evaluation.evaluator import Evaluator
 from elliot.evaluation.protocol import collect
-from elliot.recommender import AbstractRecommender
-from elliot.recommender.early_stopping import EarlyStopping
-
+from elliot.hyperoptimization.early_stopping import EarlyStopping
 from elliot.utils.read import Reader
 from elliot.utils.write import Writer
 from elliot.utils import logging, model_file_name, paused_gc, require_memory
+
+if TYPE_CHECKING:
+    from elliot.recommender import AbstractRecommender
 
 
 class Trainer:
@@ -31,7 +30,7 @@ class Trainer:
     `train_step` at every batch; the trainers of the other types derive from it."""
 
     model_config: RecommenderConfig
-    model: AbstractRecommender
+    model: "AbstractRecommender"
 
     # Whether the procedure pretrains the model, before its training: only then
     # its weights can be saved once pretrained, or loaded in place of the pretraining
@@ -40,7 +39,7 @@ class Trainer:
     def __init__(
         self,
         config: ExperimentConfig,
-        model: AbstractRecommender,
+        model: "AbstractRecommender",
         *args,
         **kwargs
     ):
@@ -57,12 +56,7 @@ class Trainer:
         self.model = model
 
         # Logger
-        package_name = inspect.getmodule(self.model.__class__).__package__
-        rec_name = f"external.{self.model.name}" if "external" in package_name else self.model.name
-        self.logger = logging.get_logger_model(
-            rec_name,
-            pylog.CRITICAL if self.config.config_test else pylog.DEBUG
-        )
+        self.logger = logging.get_logger_model(self.model.name)
         self.model.logger = self.logger
 
         self.reader = Reader(self.logger)
@@ -512,12 +506,12 @@ class GradientTrainer(Trainer):
         self.model.train()
 
 
-class PretrainTrainer(GradientTrainer):
-    """Trains `ModelType.PRETRAIN` models, trained with a loss before another (e.g.
-    BPR-MF before its adversarial training): first `model.pretrain_epochs` epochs on
-    `model.pretrain_step`, without validation, then `epochs` epochs on
-    `model.train_step`, as `GradientTrainer`. Model selection and early stopping only
-    consider the latter; restored weights skip both.
+class PhasedTrainer(GradientTrainer):
+    """Base of the trainers of torch models pretrained before their training: first
+    the phases of the pretraining (`_pretrain_phases`, declared by each subclass), in
+    order and without validation, then `epochs` epochs on `_steps`, as
+    `GradientTrainer`. Model selection and early stopping only consider the latter;
+    restored weights skip the pretraining.
 
     The weights of the pretrained model are saved with `meta.save_pretrained`
     (`pretrained-weights-<name>` in `path_output_rec_weight`); `meta.load_pretrained`
@@ -530,9 +524,7 @@ class PretrainTrainer(GradientTrainer):
     @property
     def _pretrain_phases(self):
         """The phases of the pretraining, in order: `(label, epochs, steps)`."""
-        return [
-            ("Pretraining", self.model.pretrain_epochs, [(self.model.pretrain_step, self.optimizer, 1)])
-        ]
+        raise NotImplementedError()
 
     def train(self, dataset, validate=True):
         # The loss of every pretraining epoch, for the trend
@@ -572,10 +564,23 @@ class PretrainTrainer(GradientTrainer):
                     )
 
 
-class GANTrainer(PretrainTrainer):
+class PretrainTrainer(PhasedTrainer):
+    """Trains `ModelType.PRETRAIN` models, trained with a loss before another (e.g.
+    BPR-MF before its adversarial training): first `model.pretrain_epochs` epochs on
+    `model.pretrain_step`, then `epochs` epochs on `model.train_step`, both with
+    `model.optimizer`."""
+
+    @property
+    def _pretrain_phases(self):
+        return [
+            ("Pretraining", self.model.pretrain_epochs, [(self.model.pretrain_step, self.optimizer, 1)])
+        ]
+
+
+class GANTrainer(PhasedTrainer):
     """Trains `ModelType.GAN` models, a discriminator and a generator in turn, each
     with its own optimizer (`model.optimizer = {"discriminator": ..., "generator":
-    ...}`) on the loss of its step:
+    ...}`; `GANMixin` excludes `manual_optimization`) on the loss of its step:
 
     - pretraining, without validation: `model.d_pretrain_epochs` epochs of the
       discriminator, then `model.g_pretrain_epochs` epochs of the generator, on

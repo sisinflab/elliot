@@ -26,8 +26,8 @@ experiment:
       epochs: 3
       batch_size: [128, 256, 512]
       factors: [8, 16, 32, 64]
-      learning_rate: [loguniform, -10, -2]
-      lambda_bias: [loguniform, -10, -3]
-      lambda_user: [loguniform, -10, -3]
-      lambda_pos_i: [loguniform, -10, -3]
-      lambda_neg_i: [loguniform, -10, -3]
+      lr: [loguniform, -10, -2]
+      l_b: [loguniform, -10, -3]
+      l_u: [loguniform, -10, -3]
+      l_pos: [loguniform, -10, -3]
+      l_neg: [loguniform, -10, -3]

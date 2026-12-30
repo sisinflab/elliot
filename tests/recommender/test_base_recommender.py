@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from elliot.dataset.modular_loaders.formats import EmbeddingPayload, GraphPayload
 from elliot.recommender.base_recommender import (
-    GANMixin, GraphBasedMixin, KnowledgeAwareMixin, NumpyRecommender, PretrainMixin, TorchRecommender
+    GANMixin, GraphMixin, KnowledgeAwareMixin, NumpyRecommender, PretrainMixin, TorchRecommender
 )
 from elliot.recommender.modules import Similarity
 from elliot.utils.enums import ModelType
@@ -78,7 +78,7 @@ class _FakeGAN(GANMixin, _FakeTorch):
         return "g"
 
 
-class _FakeGraph(GraphBasedMixin, _FakeTorch):
+class _FakeGraph(GraphMixin, _FakeTorch):
     """Graph model on the `train` interactions."""
 
     def __init__(self):
@@ -105,6 +105,15 @@ def dense(adj):
     out = torch.zeros(5, 5)
     out[row, col] = value
     return out
+
+
+class TestAbstractRecommenderFailures:
+
+    def test_several_procedures(self):
+        # A model follows a single training procedure
+        with pytest.raises(TypeError, match="PretrainMixin, GANMixin"):
+            class _PretrainedGAN(PretrainMixin, GANMixin, _FakeTorch):
+                pass
 
 
 class TestNumpyRecommender:
@@ -242,11 +251,17 @@ class TestGANMixinFailures:
         with pytest.raises(TypeError, match="generator_step"):
             _NoGenerator.__new__(_NoGenerator)
 
+    def test_manual_optimization(self):
+        # The trainer steps both optimizers: a GAN cannot optimize itself
+        with pytest.raises(TypeError, match="manual_optimization"):
+            class _ManualGAN(_FakeGAN):
+                manual_optimization = True
 
-class TestGraphBasedMixin:
+
+class TestGraphMixin:
 
     def test_keeps_type(self):
-        class _PretrainedGraph(PretrainMixin, GraphBasedMixin, _FakeTorch):
+        class _PretrainedGraph(PretrainMixin, GraphMixin, _FakeTorch):
             def pretrain_step(self, batch, *args):
                 pass
 
@@ -299,7 +314,7 @@ class TestGraphBasedMixin:
 class TestKnowledgeAwareMixin:
 
     def test_keeps_type(self):
-        class _KnowledgeAwareGraph(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
+        class _KnowledgeAwareGraph(KnowledgeAwareMixin, GraphMixin, TorchRecommender):
             def predict(self, user_indices, item_indices=None, **kwargs):
                 pass
 

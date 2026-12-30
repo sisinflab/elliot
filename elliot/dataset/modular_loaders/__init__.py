@@ -2,15 +2,15 @@ from .abstract_loader import AbstractLoader
 from .generic import ItemAttributes, ItemItem, UserUser
 from .kg import (
     ChainedKG,
-    KGFlexLoader,
-    KGTriplesLoader,
+    KGPathFeatures,
+    KGTriples,
 )
 from .textual import (
     TextualAttribute,
     InteractionsTextualAttributes,
     WordsTextualAttributes,
 )
-from .visual import VisualAttribute
+from .visual import VisualAttributes
 from .cache import SideInformation
 
 __all__ = [
@@ -19,11 +19,11 @@ __all__ = [
     "ItemItem",
     "UserUser",
     "ChainedKG",
-    "KGFlexLoader",
-    "KGTriplesLoader",
+    "KGPathFeatures",
+    "KGTriples",
     "InteractionsTextualAttributes",
     "WordsTextualAttributes",
     "TextualAttribute",
-    "VisualAttribute",
+    "VisualAttributes",
     "SideInformation"
 ]

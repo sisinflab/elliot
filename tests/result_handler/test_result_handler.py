@@ -78,6 +78,33 @@ class TestResultHandler:
         assert pd.read_csv(main[0], sep="\t")["model"].tolist() == ["AMF"]
         assert len(list(tmp_path.glob("rec_cutoff_10_test_variant_results*"))) == 1
 
+    @pytest.mark.parametrize("losses,expected", [
+        ([-0.2, -0.4, -0.3], 1),
+        # Folds without a loss (e.g. a ProxyRecommender): the first one
+        ([None, None], 0)
+    ])
+    def test_add_model_best_fold(self, tmp_path, losses, expected):
+        handler = get_handler(tmp_path, save_fold_stats=False)
+        fold_results = [{**entry(f"ItemKNN-{i}", 0.1), "loss": loss} for i, loss in enumerate(losses)]
+
+        best = handler.add_model("ItemKNN", fold_results)
+
+        assert best == expected
+        assert list(handler.results) == [f"ItemKNN-{expected}"]
+        assert handler.trials == {}
+
+    def test_add_model_trials_and_fold_stats(self, tmp_path):
+        handler = get_handler(tmp_path, save_fold_stats=True)
+        fold_results = [{**entry("ItemKNN", 0.2), "loss": -0.2}, {**entry("ItemKNN", 0.4), "loss": -0.4}]
+        fold_trials = [[{"params": {"name": "first"}}], [{"params": {"name": "second"}}]]
+
+        handler.add_model("ItemKNN", fold_results, fold_trials)
+
+        # The trials of the best fold, under the name of the model
+        assert handler.trials == {"ItemKNN": fold_trials[1]}
+        assert handler.results["ItemKNN"]["test_mean_results"][10]["nDCG"] == pytest.approx(0.3)
+        assert handler.results["ItemKNN"]["test_std_results"][10]["nDCG"] == pytest.approx(0.1)
+
 
 class TestAggregateValFoldsResults:
 

@@ -4,9 +4,10 @@ from torch.nn import functional as F
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GraphBasedMixin, KnowledgeAwareMixin, TorchRecommender
+from elliot.recommender.base_recommender import GraphMixin, KnowledgeAwareMixin, TorchRecommender
 from elliot.recommender.init import xavier_uniform_init
 from elliot.recommender.layers import EdgeDropout, RelationWeightedMeanAggregator, SparseDropout
+from elliot.recommender.losses import EmbLoss
 from elliot.utils.registry import model_registry
 
 
@@ -182,25 +183,23 @@ class GraphConv(nn.Module):
 
 
 @model_registry.register()
-class KGIN(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
+class KGIN(KnowledgeAwareMixin, GraphMixin, TorchRecommender):
     """
     Learning Intents behind Interactions with Knowledge Graph for Recommendation
 
     For further details, please refer to the `paper <https://arxiv.org/abs/2102.07057>`_
 
     Args:
-        learning_rate: Learning rate
+        lr: Learning rate
         epochs: Number of epochs
         factors: Embedding size
         batch_size: Batch size
-        decay: L2 regularization weight for the user/entity embeddings
-        sim_decay: Regularization weight for the latent-factor independence loss
+        l_w: L2 regularization weight for the user/entity embeddings
+        l_cor: Regularization weight for the latent-factor independence loss
         n_layers: Number of context hops (graph convolution layers)
         n_factors: Number of latent factors for user intent
-        node_dropout: Whether to apply node dropout
-        node_dropout_rate: Node dropout ratio
-        mess_dropout: Whether to apply message dropout
-        mess_dropout_rate: Message dropout ratio
+        node_dropout: Node dropout rate (0 disables it)
+        mess_dropout: Message dropout rate (0 disables it)
         ind: Independence modeling: mi, distance, cosine
 
     To include the recommendation model, add it to the config file adopting the following pattern:
@@ -211,34 +210,30 @@ class KGIN(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
         KGIN:
           meta:
             save_recs: True
-          learning_rate: 0.0001
+          lr: 0.0001
           epochs: 50
           batch_size: 1024
           factors: 64
           n_layers: 3
           n_factors: 4
-          decay: 0.00001
-          sim_decay: 0.0001
-          node_dropout: True
-          node_dropout_rate: 0.5
-          mess_dropout: True
-          mess_dropout_rate: 0.1
+          l_w: 0.00001
+          l_cor: 0.0001
+          node_dropout: 0.5
+          mess_dropout: 0.1
           ind: distance
     """
 
-    loaders = ["KGTriplesLoader"]
+    loaders = ["KGTriples"]
 
     # Model hyperparameters
     factors: int = 64
     n_layers: int = 3
     n_factors: int = 4
-    learning_rate: float = 1e-4
-    decay: float = 1e-5
-    sim_decay: float = 1e-4
-    node_dropout: bool = True
-    node_dropout_rate: float = 0.5
-    mess_dropout: bool = True
-    mess_dropout_rate: float = 0.1
+    lr: float = 1e-4
+    l_w: float = 1e-5
+    l_cor: float = 1e-4
+    node_dropout: float = 0.5
+    mess_dropout: float = 0.1
     ind: str = "distance"
 
     def __init__(
@@ -277,12 +272,13 @@ class KGIN(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
             n_factors=self.n_factors,
             n_relations=self.n_relations,
             ind=self.ind,
-            node_dropout_rate=self.node_dropout_rate,
-            mess_dropout_rate=self.mess_dropout_rate
+            node_dropout_rate=self.node_dropout,
+            mess_dropout_rate=self.mess_dropout
         )
 
-        # Optimizer
-        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.learning_rate)
+        # Loss and optimizer
+        self.reg_loss = EmbLoss()
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
 
         # Sampler configuration
         self.sampler_config = {
@@ -303,14 +299,13 @@ class KGIN(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
             self.edge_index,
             self.edge_type,
             self.interact_mat,
-            self.training and self.mess_dropout,
-            self.training and self.node_dropout
+            self.training and self.mess_dropout > 0,
+            self.training and self.node_dropout > 0
         )
         return user_gcn_emb, entity_gcn_emb, cor
 
     def train_step(self, batch, *args):
         user, pos, neg = [x.to(self._device) for x in batch]
-        batch_size = user.shape[0]
 
         user_gcn_emb, entity_gcn_emb, cor = self.forward()
 
@@ -324,10 +319,8 @@ class KGIN(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
         difference = torch.clamp(pos_scores - neg_scores, -80.0, 1e8)
         mf_loss = F.softplus(-difference).mean()
 
-        reg_loss = self.decay * (
-            u_e.pow(2).sum() + pos_e.pow(2).sum() + neg_e.pow(2).sum()
-        ) / 2 / batch_size
-        cor_loss = self.sim_decay * cor
+        reg_loss = self.l_w * self.reg_loss(u_e, pos_e, neg_e)
+        cor_loss = self.l_cor * cor
 
         loss = mf_loss + reg_loss + cor_loss
 

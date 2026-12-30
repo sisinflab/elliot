@@ -14,12 +14,6 @@ experiment:
 #      - dataloader: KGINLoader
 #        attributes: ../data/{0}/kg_final.txt
 #        entities: ../data/{0}/entity_list.txt
-      - dataloader: KAHFMLoader
-        threshold: 0.99
-        mapping: ../data/{0}/mapping.tsv
-        kg_train: ../data/{0}/kg_train.tsv
-        kg_dev: ../data/{0}/kg_valid.tsv
-        kg_test: ../data/{0}/kg_test.tsv
       - dataloader: KGRec
         mapping: ../data/{0}/mapping.tsv
         kg_train: ../data/{0}/kg_train.tsv
@@ -41,12 +35,6 @@ experiment:
 #    dataset_path: ../data/{0}/ratings.dat
 #    side_information:
 #      - dataloader: KGRec
-#        mapping: ../data/{0}/mapping.tsv
-#        kg_train: ../data/{0}/kg_train.tsv
-#        kg_dev: ../data/{0}/kg_valid.tsv
-#        kg_test: ../data/{0}/kg_test.tsv
-#      - dataloader: KAHFMLoader
-#        threshold: 0.999
 #        mapping: ../data/{0}/mapping.tsv
 #        kg_train: ../data/{0}/kg_train.tsv
 #        kg_dev: ../data/{0}/kg_valid.tsv
@@ -143,7 +131,6 @@ experiment:
 #        save_recs: False
 #        validation_metric: nDCG
 #        restore: False
-#      loader: KAHFMLoader
 #      lr: 0.0001
 #      epochs: 100
 #      l_b: 0

@@ -50,7 +50,7 @@ def _load_kg_data():
                 "dataset_path": dataset_path(),
                 "reader": {"header": True},
                 "side_information": {
-                    "dataloader": "KGTriplesLoader",
+                    "dataloader": "KGTriples",
                     "kg_train": path_joiner(kg_path, "kg_train_direct.txt"),
                     "item_mapping": path_joiner(kg_path, "item_mapping.tsv"),
                 },
@@ -231,7 +231,7 @@ class TestTrainDataloader:
 
     def test_kg_triples(self):
         side_info = _load_kg_data()
-        payload = side_info.get("KGTriplesLoader")["kg_triples"]
+        payload = side_info.get("KGTriples")["kg_triples"]
         heads, relations, tails = (
             np.asarray(x).tolist() for x in (payload.heads, payload.relations, payload.tails)
         )

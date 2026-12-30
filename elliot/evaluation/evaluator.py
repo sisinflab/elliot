@@ -21,7 +21,6 @@ evaluation:
 
 from time import time
 from types import SimpleNamespace
-import logging as pylog
 import math
 import numpy as np
 from sklearn.metrics import mean_squared_error
@@ -52,9 +51,7 @@ class Evaluator(object):
         :param data: dataset object
         :param k: top-k evaluation
         """
-        self.logger = logging.get_logger(
-            self.__class__.__name__, pylog.CRITICAL if config.config_test else pylog.DEBUG
-        )
+        self.logger = logging.get_logger(self.__class__.__name__)
         self._config = config
         self.eval_config = config.evaluation
         self._params = params

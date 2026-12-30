@@ -24,9 +24,8 @@ class WRMF(NumpyRecommender):
 
     Args:
         factors: Number of latent factors
-        lr: Learning rate
-        alpha:
-        reg: Regularization coefficient
+        alpha: Confidence weight of the interactions
+        l_w: Regularization coefficient
 
     To include the recommendation model, add it to the config file adopting the following pattern:
 
@@ -39,12 +38,12 @@ class WRMF(NumpyRecommender):
           epochs: 10
           factors: 50
           alpha: 1
-          lambda_weights: 0.1
+          l_w: 0.1
     """
 
     # Model hyperparameters
     factors: int = 10
-    lambda_weights: float = 0.1
+    l_w: float = 0.1
     alpha: float = 1.0
 
     def __init__(
@@ -65,7 +64,7 @@ class WRMF(NumpyRecommender):
         self.X = np.empty((self._num_users, self.factors))
         self.Y = np.empty((self._num_items, self.factors))
 
-        self.lambda_eye = self.lambda_weights * np.eye(self.factors)
+        self.lambda_eye = self.l_w * np.eye(self.factors)
 
         # Init embedding weights
         self.modules = [self.X, self.Y]

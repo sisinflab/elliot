@@ -21,14 +21,14 @@ class BERT4Rec(SequentialRecommender):
     prediction time to represent the next, yet-unseen item.
 
     Args:
-        embedding_size: Dimension of the item/position embeddings
+        factors: Dimension of the item/position embeddings
         n_layers: Number of Transformer encoder layers
         n_heads: Number of self-attention heads
         inner_size: Dimension of the feed-forward layer inside each Transformer layer
-        dropout_prob: Dropout applied to the input embeddings
-        attn_dropout_prob: Dropout applied inside the Transformer encoder layers
+        dropout: Dropout applied to the input embeddings
+        attn_dropout: Dropout applied inside the Transformer encoder layers
         mask_prob: Fraction of a training window's items replaced by `[MASK]`
-        reg_weight: L2 regularization weight over the embeddings used in a batch
+        l_w: L2 regularization weight over the embeddings used in a batch
         weight_decay: Weight decay passed to the Adam optimizer
         neg_samples: Number of negative items sampled per masked position (0 disables
             negative sampling and switches to a full-catalog cross-entropy loss)
@@ -42,31 +42,31 @@ class BERT4Rec(SequentialRecommender):
         BERT4Rec:
           meta:
             save_recs: True
-          learning_rate: 0.001
+          lr: 0.001
           epochs: 50
           batch_size: 256
-          embedding_size: 64
+          factors: 64
           n_layers: 2
           n_heads: 2
           inner_size: 256
-          dropout_prob: 0.2
-          attn_dropout_prob: 0.2
+          dropout: 0.2
+          attn_dropout: 0.2
           mask_prob: 0.2
           neg_samples: 1
           max_seq_len: 50
     """
 
     # Model hyperparameters
-    embedding_size: int = 64
+    factors: int = 64
     n_layers: int = 2
     n_heads: int = 2
     inner_size: int = 256
-    dropout_prob: float = 0.2
-    attn_dropout_prob: float = 0.2
+    dropout: float = 0.2
+    attn_dropout: float = 0.2
     mask_prob: float = 0.2
-    reg_weight: float = 0.0
+    l_w: float = 0.0
     weight_decay: float = 0.0
-    learning_rate: float = 0.001
+    lr: float = 0.001
     neg_samples: int = 0
     max_seq_len: int = 20
 
@@ -88,21 +88,21 @@ class BERT4Rec(SequentialRecommender):
 
         # Embeddings
         self.item_embedding = nn.Embedding(
-            self._num_items + 2, self.embedding_size, padding_idx=self.padding_token_id
+            self._num_items + 2, self.factors, padding_idx=self.padding_token_id
         )
         # Training windows only ever span positions [0, max_seq_len),
         # so at prediction time the context is cut to max_seq_len - 1 items
         # to keep the appended [MASK] on a trained position
-        self.position_embedding = nn.Embedding(self.max_seq_len, self.embedding_size)
-        self.layernorm = nn.LayerNorm(self.embedding_size, eps=1e-8)
-        self.dropout = nn.Dropout(self.dropout_prob)
+        self.position_embedding = nn.Embedding(self.max_seq_len, self.factors)
+        self.layernorm = nn.LayerNorm(self.factors, eps=1e-8)
+        self.emb_dropout = nn.Dropout(self.dropout)
 
         # Encoder
         encoder_layer = nn.TransformerEncoderLayer(
-            d_model=self.embedding_size,
+            d_model=self.factors,
             nhead=self.n_heads,
             dim_feedforward=self.inner_size,
-            dropout=self.attn_dropout_prob,
+            dropout=self.attn_dropout,
             activation="gelu",
             batch_first=True,
         )
@@ -122,7 +122,7 @@ class BERT4Rec(SequentialRecommender):
 
         # Optimizer
         self.optimizer = torch.optim.Adam(
-            self.parameters(), lr=self.learning_rate, weight_decay=self.weight_decay
+            self.parameters(), lr=self.lr, weight_decay=self.weight_decay
         )
 
         # Sampler configuration
@@ -149,7 +149,7 @@ class BERT4Rec(SequentialRecommender):
                 some positions possibly replaced by `self.mask_token_id`.
 
         Returns:
-            Tensor: Per-position hidden states, shape `(batch, seq_len, embedding_size)`.
+            Tensor: Per-position hidden states, shape `(batch, seq_len, factors)`.
         """
         seq_len = item_seq.size(1)
         padding_mask = item_seq == self.padding_token_id
@@ -157,7 +157,7 @@ class BERT4Rec(SequentialRecommender):
         position_ids = torch.arange(seq_len, device=item_seq.device).unsqueeze(0).expand_as(item_seq)
 
         input_emb = self.item_embedding(item_seq) + self.position_embedding(position_ids)
-        input_emb = self.dropout(self.layernorm(input_emb))
+        input_emb = self.emb_dropout(self.layernorm(input_emb))
 
         # Bidirectional: no causal mask
         return self.transformer_encoder(src=input_emb, mask=None, src_key_padding_mask=padding_mask)
@@ -185,7 +185,7 @@ class BERT4Rec(SequentialRecommender):
             pos_score = torch.sum(seq_output * pos_items_emb, dim=-1) + self.out_bias[pos_items]
             neg_score = torch.sum(seq_output.unsqueeze(1) * neg_items_emb, dim=-1) + self.out_bias[neg_items]
             main_loss = self.bpr_loss(pos_score, neg_score)
-            reg_loss = self.reg_weight * self.reg_loss(
+            reg_loss = self.l_w * self.reg_loss(
                 self.item_embedding(masked_seq), pos_items_emb, neg_items_emb
             )
         else:
@@ -193,7 +193,7 @@ class BERT4Rec(SequentialRecommender):
                 seq_output, self.item_embedding.weight[:self._num_items].transpose(0, 1)
             ) + self.out_bias[:self._num_items]
             main_loss = self.ce_loss(logits, pos_items)
-            reg_loss = self.reg_weight * self.reg_loss(
+            reg_loss = self.l_w * self.reg_loss(
                 self.item_embedding(masked_seq), pos_items_emb
             )
 

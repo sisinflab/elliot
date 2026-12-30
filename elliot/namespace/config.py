@@ -3,11 +3,11 @@ Module description:
 
 """
 
-__version__ = '0.3.1'
-
+import importlib
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field, model_validator, create_model
+from pydantic import BaseModel, Field, field_validator, model_validator, create_model
 
+from elliot import __version__
 from elliot.namespace import split_metric, import_submodules
 from elliot.namespace.common import BaseConfig, build_fields_from_annotations
 from elliot.namespace.data_config import DataConfig
@@ -30,8 +30,8 @@ class ExperimentConfig(BaseConfig):
     """Experiment configuration.
 
     Attributes:
-        version (str): Experiment configuration version. Defaults to the current version.
-        config_test (bool): Whether to use the configuration in test mode before execution. Defaults to False.
+        version (str): Elliot version the configuration targets; it must be the running
+            one. Defaults to the current version.
         dataset (str): Dataset name.
         data_config (DataConfig): Dataset loading configuration.
         binarize (bool): Whether to binarize interaction values. Defaults to False.
@@ -50,13 +50,10 @@ class ExperimentConfig(BaseConfig):
         path_output_rec_result (str): Path to the folder for recommendation results output.
         path_output_rec_weight (str): Path to the folder for learned model weights output.
         path_output_rec_performance (str): Path to the folder for performance metrics output.
-        external_models_path (str, optional): Path to the folder containing external model implementations.
-        external_posthoc_path (str, optional): Path to the folder containing external post-hoc evaluators.
         models (Dict[str, Any]): Dictionary of recommender model configurations. Defaults to {}.
     """
 
     version: str = __version__
-    config_test: bool = False
     dataset: str
     data_config: DataConfig
     binarize: bool = False
@@ -76,9 +73,45 @@ class ExperimentConfig(BaseConfig):
     path_output_rec_result: str = path_joiner("..", "results", "{0}", "recs")
     path_output_rec_weight: str = path_joiner("..", "results", "{0}", "weights")
     path_output_rec_performance: str = path_joiner("..", "results", "{0}", "performance")
-    external_models_path: Optional[str] = None
-    external_posthoc_path: Optional[str] = None
     models: Dict[str, Any] = {}
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_removed_fields(cls, data: Any) -> Any:
+        """Refuse the fields Elliot no longer supports, which would otherwise be kept
+        as extra fields and silently ignored.
+
+        Args:
+            data (Any): Raw configuration data.
+
+        Returns:
+            Any: The data itself.
+        """
+        if isinstance(data, dict) and "config_test" in data:
+            raise ValueError(
+                "`config_test` has been removed: the configuration is validated when it is "
+                "loaded. Remove the field."
+            )
+        return data
+
+    @field_validator("version")
+    @classmethod
+    def check_version(cls, value: str) -> str:
+        """Refuse a configuration written for another version of Elliot.
+
+        Args:
+            value (str): The version the configuration targets.
+
+        Returns:
+            str: The version itself.
+        """
+        if value != __version__:
+            raise ValueError(
+                f"The configuration targets Elliot {value}, but this is Elliot {__version__}: "
+                f"results may change between versions and some features may be deprecated. "
+                f"Download the latest version at https://github.com/sisinflab/elliot/releases"
+            )
+        return value
 
     @model_validator(mode="after")
     def resolve_paths(self) -> "ExperimentConfig":
@@ -135,9 +168,9 @@ class ExperimentConfig(BaseConfig):
         Returns:
             ExperimentConfig: The object itself with instantiated model configs.
         """
-        # Import all the models and the samplers to make sure they are registered
+        # Import the models (registered by `elliot.recommender`) and the samplers
         if self.models:
-            import_submodules("elliot.recommender")
+            importlib.import_module("elliot.recommender")
             import_submodules("elliot.dataset.samplers")
 
         # Handle 'RecommendationFolder'...
@@ -382,9 +415,6 @@ def build_namespace(
         ExperimentConfig: Fully initialized experiment configuration.
     """
     set_config_folder(parent_dir(config_path))
-
-    # Import external folder to register all the custom components and callbacks
-    # import_submodules("external")
 
     if config_data is not None:
         config = config_data

@@ -1,3 +1,3 @@
-from .kahfm_style import ChainedKG
-from .kg_triples import KGTriplesLoader
-from .kgflex import KGFlexLoader
+from .chained_kg import ChainedKG
+from .kg_triples import KGTriples
+from .kg_path_features import KGPathFeatures

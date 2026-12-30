@@ -7,16 +7,15 @@ import torch
 
 from elliot.evaluation.protocol import CollectedRecs
 from elliot.hyperoptimization import get_trainer
-from elliot.namespace import RecommenderConfig
-from elliot.recommender import base_trainer
-from elliot.recommender.base_recommender import GANMixin, PretrainMixin
-from elliot.recommender.base_trainer import (
-    Trainer, TraditionalTrainer, GradientTrainer, PretrainTrainer, GANTrainer
+from elliot.hyperoptimization.early_stopping import EarlyStopping
+from elliot.hyperoptimization.trainer import (
+    Trainer, TraditionalTrainer, GradientTrainer, PhasedTrainer, PretrainTrainer, GANTrainer
 )
-from elliot.recommender.early_stopping import EarlyStopping
+from elliot.namespace import RecommenderConfig
+from elliot.recommender.base_recommender import GANMixin, PretrainMixin
 from elliot.utils.enums import ModelType
 
-from tests.recommender import params_trainer_fail as p
+from tests.hyperoptimization import params_trainer_fail as p
 
 # A fold with a single training transaction, whose eval rows are never read
 dataset = SimpleNamespace(
@@ -182,7 +181,7 @@ def build_trainer(trainer_class, model, values, monkeypatch, metric="nDCG", **me
     """A trainer of `model` for an epoch per value of its validation metric (`values`),
     without its heavy initialization and without collecting recommendations."""
     monkeypatch.setattr(
-        base_trainer, "collect", lambda *args, **kwargs: CollectedRecs(recs={}, ground_truth={})
+        "elliot.hyperoptimization.trainer.collect", lambda *args, **kwargs: CollectedRecs(recs={}, ground_truth={})
     )
     trainer = trainer_class.__new__(trainer_class)
     trainer.config = SimpleNamespace(random_seed=42, path_output_rec_weight="weights")
@@ -282,7 +281,7 @@ class TestTrainerFailures:
         model.model_config = RecommenderConfig(**params)
 
         with pytest.raises(ValueError):
-            Trainer(SimpleNamespace(config_test=True, random_seed=42), model)
+            Trainer(SimpleNamespace(random_seed=42), model)
 
     def test_variant_dropped_on_error(self, monkeypatch):
         model = _FakeModel(variants=["Half"])
@@ -418,6 +417,24 @@ class TestPretrainTrainer:
         # The weights loaded in place of the pretraining
         assert model.calls == ["set_model_state", "dataloader", "train_step", "optimizer.step"]
         assert trainer._pretrain_history == []
+
+
+class TestPhasedTrainer:
+
+    @pytest.mark.parametrize("trainer_class", [PretrainTrainer, GANTrainer])
+    def test_subclasses(self, trainer_class):
+        # Both procedures pretrain, so their weights can be saved once pretrained
+        assert issubclass(trainer_class, PhasedTrainer) and trainer_class.pretrains
+
+
+class TestPhasedTrainerFailures:
+
+    def test_no_phases(self, monkeypatch):
+        # The phases of the pretraining are declared by each procedure
+        trainer = build_trainer(PhasedTrainer, _FakeModel(), [0.1], monkeypatch)
+
+        with pytest.raises(NotImplementedError):
+            trainer.train(dataset)
 
 
 class TestGANTrainer:

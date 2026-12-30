@@ -1,3 +1,3 @@
 from .textual_attribute import TextualAttribute
-from .interactions_attribute import InteractionsTextualAttributes
-from .words_attribute import WordsTextualAttributes
+from .interactions_textual_attributes import InteractionsTextualAttributes
+from .words_textual_attributes import WordsTextualAttributes

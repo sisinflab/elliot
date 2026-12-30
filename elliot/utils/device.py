@@ -52,3 +52,19 @@ def get_device():
     if _DEVICE is None:
         _DEVICE = set_device(None)
     return _DEVICE
+
+
+def configure_device(config):
+    """Select the devices of an experiment: the GPU visible to CUDA (`gpu`), then the
+    torch device (`device`, or `torch_device`; `ELLIOT_DEVICE` or auto-detection if
+    neither is set).
+
+    Args:
+        config (ExperimentConfig): Experiment configuration.
+
+    Returns:
+        torch.device: The selected torch device.
+    """
+    if config.gpu is not None:
+        os.environ["CUDA_VISIBLE_DEVICES"] = str(config.gpu)
+    return set_device(config.device or config.torch_device)

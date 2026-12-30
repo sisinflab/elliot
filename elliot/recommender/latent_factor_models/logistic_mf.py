@@ -11,6 +11,7 @@ from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.init import xavier_uniform_init
+from elliot.recommender.losses import L2Loss
 from elliot.utils.registry import model_registry
 
 
@@ -24,7 +25,7 @@ class LogisticMF(TorchRecommender):
     Args:
         factors: Number of factors of feature embeddings
         lr: Learning rate
-        reg: Regularization coefficient
+        l_w: Regularization coefficient
         alpha: Parameter for confidence estimation
 
     To include the recommendation model, add it to the config file adopting the following pattern:
@@ -32,21 +33,21 @@ class LogisticMF(TorchRecommender):
     .. code:: yaml
 
       models:
-        LogisticMatrixFactorization:
+        LogisticMF:
           meta:
             save_recs: True
           epochs: 10
           batch_size: 512
           factors: 10
-          learning_rate: 0.001
-          lambda_weights: 0.1
+          lr: 0.001
+          l_w: 0.1
           alpha: 0.5
     """
 
     # Model hyperparameters
     factors: int = 10
-    learning_rate: float = 0.001
-    lambda_weights: float = 0.1
+    lr: float = 0.001
+    l_w: float = 0.1
     alpha: float = 0.5
 
     def __init__(
@@ -65,9 +66,10 @@ class LogisticMF(TorchRecommender):
         self.Bu = nn.Embedding(self._num_users, 1, dtype=torch.float32)
         self.Bi = nn.Embedding(self._num_items, 1, dtype=torch.float32)
 
-        # Optimizer
+        # Loss and optimizer
+        self.reg_loss = L2Loss()
         # NOTE: Removed Adagrad optimizer due to its poor performance
-        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.learning_rate)
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
 
         # Unique (user, item) pairs
         self.transactions = self._interactions.get_unique_pairs() * 2
@@ -100,10 +102,10 @@ class LogisticMF(TorchRecommender):
 
         output = self.forward(user, pos)
 
-        reg = self.Gu.weight[user].pow(2).sum() + self.Gi.weight[pos].pow(2).sum()
+        reg = self.reg_loss(self.Gu(user), self.Gi(pos))
         loss = torch.sum(
             - (self.alpha * label * output - (1 + self.alpha * label) * nn.functional.softplus(output))
-        ) + self.lambda_weights * reg
+        ) + self.l_w * reg
 
         # The events of the epoch drawn before this batch: the item factors are
         # updated in the first half of the epoch, the user ones in the second

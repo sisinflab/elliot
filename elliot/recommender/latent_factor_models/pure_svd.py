@@ -25,7 +25,6 @@ class PureSVD(TraditionalRecommender):
 
     Args:
         factors: Number of latent factors
-        seed: Random seed
 
     To include the recommendation model, add it to the config file adopting the following pattern:
 
@@ -36,7 +35,6 @@ class PureSVD(TraditionalRecommender):
           meta:
             save_recs: True
           factors: 10
-          seed: 42
     """
 
     # Model hyperparameters

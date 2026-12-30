@@ -1,0 +1,48 @@
+# Neighborhood models (elliot/recommender/knn): ItemKNN, UserKNN, AttributeItemKNN.
+# ItemKNN shows a grid search over neighborhood and similarity. AttributeItemKNN computes
+# the item similarities from the attributes of the ItemAttributes loader.
+# Run: python start_experiments.py --config sample_knn
+experiment:
+  dataset: movielens_1m
+  data_config:
+    strategy: dataset
+    dataset_path: ../data/{0}/dataset.tsv
+    side_information:
+      - dataloader: ItemAttributes
+        attribute_file: ../data/{0}/map.tsv
+  splitting:
+    test_splitting:
+      strategy: random_subsampling
+      test_ratio: 0.2
+    validation_splitting:
+      strategy: random_subsampling
+      test_ratio: 0.1
+  top_k: 10
+  evaluation:
+    cutoffs: [10]
+    simple_metrics: [nDCG, HR, Precision, Recall]
+    protocol:
+      target: all  # all | first | last | random | successive: all but `all` need a temporal splitting
+      mask_seen: True  # Exclude the items seen in training from the rankings
+      # negative_sampling:  # Rank the test items among sampled negatives, not among every item
+      #   strategy: random  # random | fixed (negatives read from read_folder)
+      #   num_negatives: 99
+  models:
+    ItemKNN:
+      meta:
+        hyper_opt_alg: grid
+        validation_metric: nDCG@10
+        save_recs: False
+      neighborhood: [50, 200]
+      similarity: [cosine, jaccard]
+    UserKNN:
+      meta:
+        save_recs: False
+      neighborhood: 100
+      similarity: cosine
+    AttributeItemKNN:
+      meta:
+        save_recs: False
+      neighborhood: 100
+      similarity: cosine
+      weighting: tfidf

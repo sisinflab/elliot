@@ -1,5 +1,4 @@
 from typing import Callable, List, Tuple, Optional, Union, Any, no_type_check
-import inspect
 import random
 import logging as pylog
 import numpy as np
@@ -47,10 +46,7 @@ class AbstractRecommender(ABC):
         self._num_users, self._num_items = interactions.dims
         self.transactions = interactions.transactions
 
-        package_name = inspect.getmodule(self.__class__).__package__
-        cls_name = self.__class__.__name__
-        rec_name = f"external.{cls_name}" if "external" in package_name else cls_name
-        self.logger = logging.get_logger_model(rec_name, pylog.DEBUG)
+        self.logger = logging.get_logger_model(self.__class__.__name__, pylog.DEBUG)
 
         self.reader = Reader(self.logger)
         self.writer = Writer(self.logger)
@@ -78,8 +74,19 @@ class AbstractRecommender(ABC):
     def __init_subclass__(cls, **kwargs):
         """Add to the annotations of the subclass the hyperparameters it
         inherits from the other recommenders and from its mixins, so it declares
-        only its own."""
+        only its own. A model follows a single training procedure, so it lists at most
+        one procedure mixin (`PretrainMixin`, `GANMixin`)."""
         super().__init_subclass__(**kwargs)
+
+        # The procedure mixins: the bases setting the type that are neither recommenders
+        # nor torch's modules (whose `type` is a method)
+        procedures = [
+            base.__name__ for base in cls.__mro__
+            if "type" in vars(base) and not issubclass(base, (AbstractRecommender, nn.Module))
+        ]
+        if len(procedures) > 1:
+            raise TypeError(f"{cls.__name__} lists several training procedures "
+                            f"({', '.join(procedures)}): a model follows a single one.")
 
         annotations = dict(cls.__dict__.get("__annotations__", {}))
         for base in cls.__mro__[1:]:
@@ -778,7 +785,8 @@ class PretrainMixin(ABC):
 class GANMixin(ABC):
     """Mixin of torch models made of a discriminator and a generator trained in turn
     (`ModelType.GAN`, e.g. IRGAN), each with its own optimizer: `self.optimizer` is
-    `{"discriminator": ..., "generator": ...}`.
+    `{"discriminator": ..., "generator": ...}`. The trainer steps both, so the model
+    cannot set `manual_optimization`.
 
     The discriminator is pretrained for `d_pretrain_epochs` epochs, then the generator
     for `g_pretrain_epochs`, without validation, on their pretraining steps (by
@@ -793,6 +801,12 @@ class GANMixin(ABC):
     g_steps: int = 1
     d_pretrain_epochs: int = 0
     g_pretrain_epochs: int = 0
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if getattr(cls, "manual_optimization", False):
+            raise TypeError(f"{cls.__name__} cannot set `manual_optimization`: the trainer "
+                            f"steps the optimizers of its discriminator and generator.")
 
     @abstractmethod
     def discriminator_step(self, batch, *args):
@@ -813,7 +827,7 @@ class GANMixin(ABC):
         return self.generator_step(batch, *args)
 
 
-class GraphBasedMixin(ABC):
+class GraphMixin(ABC):
     """Mixin of torch models on the user-item graph: users then items as nodes (items
     offset by the number of users), the interactions as edges, given as a sparse
     adjacency (`get_adj_mat`) or an edge index (`get_edge_index`).

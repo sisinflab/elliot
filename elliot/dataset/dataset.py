@@ -2,7 +2,6 @@ from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
 from functools import partial
 import numpy as np
 import pandas as pd
-import logging as pylog
 
 from elliot.dataset.modular_loaders import SideInformation
 from elliot.dataset.interactions import Interactions
@@ -51,9 +50,7 @@ class DataSet:
         *args,
         **kwargs
     ):
-        self.logger = logging.get_logger(
-            self.__class__.__name__, pylog.CRITICAL if config.config_test else pylog.DEBUG
-        )
+        self.logger = logging.get_logger(self.__class__.__name__)
 
         # Initializing variables
         self.config = config

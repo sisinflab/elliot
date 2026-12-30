@@ -1,0 +1,37 @@
+# Visual models (elliot/recommender/visual_recommenders): VBPR.
+# The dataset below is a placeholder: point it to one with visual features.
+# Run: python start_experiments.py --config sample_visual_recommenders
+experiment:
+  dataset: amazon_phones
+  data_config:
+    strategy: dataset
+    dataset_path: ../data/{0}/dataset.tsv
+    side_information:
+      - dataloader: VisualAttributes
+        visual_features: ../data/{0}/visual_features.npy
+  splitting:
+    test_splitting:
+      strategy: random_subsampling
+      test_ratio: 0.2
+  top_k: 10
+  evaluation:
+    cutoffs: [10]
+    simple_metrics: [nDCG, HR, Precision, Recall]
+    protocol:
+      target: all  # all | first | last | random | successive: all but `all` need a temporal splitting
+      mask_seen: True  # Exclude the items seen in training from the rankings
+      # negative_sampling:  # Rank the test items among sampled negatives, not among every item
+      #   strategy: random  # random | fixed (negatives read from read_folder)
+      #   num_negatives: 99
+  models:
+    VBPR:
+      meta:
+        validation_rate: 5
+      epochs: 20
+      batch_size: 512
+      factors: 64      # Latent factors of users and items
+      factors_d: 20    # Factors of the visual projection
+      lr: 0.0005
+      l_w: 0.000025
+      l_b: 0
+      l_e: 0.002

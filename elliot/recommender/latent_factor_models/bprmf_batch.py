@@ -4,7 +4,6 @@ Module description:
 """
 
 
-import json
 import torch
 from torch import nn
 
@@ -12,6 +11,7 @@ from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.init import xavier_uniform_init
+from elliot.recommender.losses import BPRLoss, EmbLoss
 from elliot.utils.registry import model_registry
 
 
@@ -38,14 +38,14 @@ class BPRMFBatch(TorchRecommender):
           epochs: 10
           batch_size: 512
           factors: 10
-          learning_rate: 0.001
-          lambda_weights: 0.1
+          lr: 0.001
+          l_w: 0.1
     """
 
     # Model hyperparameters
     factors: int = 10
-    learning_rate: float = 0.001
-    lambda_weights: float = 0.1
+    lr: float = 0.001
+    l_w: float = 0.1
 
     def __init__(
         self,
@@ -62,8 +62,9 @@ class BPRMFBatch(TorchRecommender):
         self.Gi = nn.Embedding(self._num_items, self.factors)
 
         # Loss and optimizer
-        self.log_sigmoid = nn.LogSigmoid()
-        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.learning_rate)
+        self.bpr_loss = BPRLoss()
+        self.reg_loss = EmbLoss()
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
 
         # Sampler configuration
         self.sampler_config = {
@@ -89,11 +90,8 @@ class BPRMFBatch(TorchRecommender):
         xu_pos = self.forward(user, pos)
         xu_neg = self.forward(user, neg)
 
-        # Calculate BPR loss
-        reg = 0.5 * (self.Gu.weight[user].pow(2).sum() +
-                     self.Gi.weight[pos].pow(2).sum() +
-                     self.Gi.weight[neg].pow(2).sum()) / float(user.shape[0])
-        loss = -torch.mean(self.log_sigmoid(xu_pos - xu_neg)) + self.lambda_weights * reg
+        reg = self.l_w * self.reg_loss(self.Gu(user), self.Gi(pos), self.Gi(neg))
+        loss = self.bpr_loss(xu_pos, xu_neg) + reg
 
         return loss
 

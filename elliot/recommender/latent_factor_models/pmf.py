@@ -13,6 +13,7 @@ from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.init import xavier_normal_init
+from elliot.recommender.losses import L2Loss
 from elliot.recommender.layers import GaussianNoise
 from elliot.utils.registry import model_registry
 
@@ -27,7 +28,7 @@ class PMF(TorchRecommender):
     Args:
         factors: Number of latent factors
         lr: Learning rate
-        reg: Regularization coefficient
+        l_w: Regularization coefficient
         gaussian_variance: Variance of the Gaussian distribution
 
     To include the recommendation model, add it to the config file adopting the following pattern:
@@ -41,15 +42,15 @@ class PMF(TorchRecommender):
           epochs: 10
           batch_size: 512
           factors: 50
-          learning_rate: 0.001
-          lambda_weights: 0.0025
+          lr: 0.001
+          l_w: 0.0025
           gaussian_variance: 0.1
     """
 
     # Model hyperparameters
     factors: int = 10
-    learning_rate: float = 0.001
-    lambda_weights: float = 0.0025
+    lr: float = 0.001
+    l_w: float = 0.0025
     gaussian_variance: float = 0.1
 
     def __init__(
@@ -72,7 +73,8 @@ class PMF(TorchRecommender):
         # Activation function, loss and optimizer
         self.sigmoid = nn.Sigmoid()
         self.loss = nn.MSELoss()
-        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.learning_rate)
+        self.reg_loss = L2Loss()
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
 
         # Sampler configuration
         self.sampler_config = {
@@ -99,11 +101,8 @@ class PMF(TorchRecommender):
         output = self.noise(self.forward(user, pos))
 
         # L2 of the batch's embeddings, averaged over the batch like the loss
-        reg = (
-            self.user_mf_embedding.weight[user].pow(2).sum() +
-            self.item_mf_embedding.weight[pos].pow(2).sum()
-        ) / len(user)
-        loss = self.loss(label.float(), output) + self.lambda_weights * reg
+        reg = self.reg_loss(self.user_mf_embedding(user), self.item_mf_embedding(pos)) / len(user)
+        loss = self.loss(output, label.float()) + self.l_w * reg
 
         return loss
 

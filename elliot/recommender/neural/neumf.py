@@ -48,20 +48,18 @@ class NeuMF(TorchRecommender):
           dropout: 0.0
           is_mf_train: True
           is_mlp_train: True
-          learning_rate: 1e-5
-          lambda_weights: 0.1
+          lr: 1e-5
     """
 
     # Model hyperparameters
-    embed_mf_size: int = 10
-    embed_mlp_size: int = 10
+    mf_factors: int = 10
+    mlp_factors: int = 10
     mlp_hidden_size: Tuple[int, ...] = (64, 32)
     dropout: float = 0.0
     is_mf_train: bool = True
     is_mlp_train: bool = True
-    learning_rate: float = 1e-5
-    lambda_weights: float = 0.1
-    m: int = 0
+    lr: float = 1e-5
+    neg_samples: int = 0
     batch_eval_items: int = 256
 
     def __init__(
@@ -75,35 +73,35 @@ class NeuMF(TorchRecommender):
         super().__init__(params, seed, interactions, *args, **kwargs)
 
         # MF embeddings
-        self.user_mf_embedding = nn.Embedding(self._num_users, self.embed_mf_size, dtype=torch.float32)
-        self.item_mf_embedding = nn.Embedding(self._num_items, self.embed_mf_size, dtype=torch.float32)
+        self.user_mf_embedding = nn.Embedding(self._num_users, self.mf_factors, dtype=torch.float32)
+        self.item_mf_embedding = nn.Embedding(self._num_items, self.mf_factors, dtype=torch.float32)
 
         # MLP embeddings
-        self.user_mlp_embedding = nn.Embedding(self._num_users, self.embed_mlp_size, dtype=torch.float32)
-        self.item_mlp_embedding = nn.Embedding(self._num_items, self.embed_mlp_size, dtype=torch.float32)
+        self.user_mlp_embedding = nn.Embedding(self._num_users, self.mlp_factors, dtype=torch.float32)
+        self.item_mlp_embedding = nn.Embedding(self._num_items, self.mlp_factors, dtype=torch.float32)
 
         # MLP layers
         self.mlp_layers = MLP(
-            [2 * self.embed_mlp_size] + list(self.mlp_hidden_size), self.dropout
+            [2 * self.mlp_factors] + list(self.mlp_hidden_size), self.dropout
         )
 
         # Final prediction layer
         if self.is_mf_train and self.is_mlp_train:
-            self.predict_layer = nn.Linear(self.embed_mf_size + self.mlp_hidden_size[-1], 1)
+            self.predict_layer = nn.Linear(self.mf_factors + self.mlp_hidden_size[-1], 1)
         elif self.is_mf_train:
-            self.predict_layer = nn.Linear(self.embed_mf_size, 1)
+            self.predict_layer = nn.Linear(self.mf_factors, 1)
         else:
             self.predict_layer = nn.Linear(self.mlp_hidden_size[-1], 1)
 
         # Activation function, loss and optimizer
         self.sigmoid = nn.Sigmoid()
         self.loss = nn.BCEWithLogitsLoss()
-        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.learning_rate)
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
 
         # Sampler configuration
         self.sampler_config = {
             "name": "MFPointWisePosNegSampler",
-            "m": self.m
+            "m": self.neg_samples
         }
 
         # Init embedding weights
@@ -139,7 +137,7 @@ class NeuMF(TorchRecommender):
         user, pos, label = [x.to(self._device) for x in batch]
 
         output = self.forward(user, pos)
-        loss = self.loss(label.float(), output)
+        loss = self.loss(output, label.float())
 
         return loss
 

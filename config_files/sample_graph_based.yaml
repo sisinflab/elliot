@@ -1,0 +1,58 @@
+# Graph-based models (elliot/recommender/graph_based): RP3beta, LightGCN, NGCF.
+# Run: python start_experiments.py --config sample_graph_based
+experiment:
+  dataset: movielens_1m
+  binarize: True
+  data_config:
+    strategy: dataset
+    dataset_path: ../data/{0}/dataset.tsv
+  splitting:
+    test_splitting:
+      strategy: random_subsampling
+      test_ratio: 0.2
+    validation_splitting:
+      strategy: random_subsampling
+      test_ratio: 0.1
+  top_k: 10
+  evaluation:
+    cutoffs: [10]
+    simple_metrics: [nDCG, HR, Precision, Recall]
+    protocol:
+      target: all  # all | first | last | random | successive: all but `all` need a temporal splitting
+      mask_seen: True  # Exclude the items seen in training from the rankings
+      # negative_sampling:  # Rank the test items among sampled negatives, not among every item
+      #   strategy: random  # random | fixed (negatives read from read_folder)
+      #   num_negatives: 99
+  models:
+    RP3beta:
+      meta:
+        save_recs: False
+      neighborhood: 500
+      alpha: 1.0
+      beta: 0.6
+      normalize_similarity: True
+    LightGCN:
+      meta:
+        validation_rate: 5
+        validation_metric: nDCG@10
+      epochs: 100
+      batch_size: 2048
+      factors: 64
+      n_layers: 3
+      lr: 0.001
+      l_w: 0.0001
+      early_stopping:
+        monitor: nDCG@10
+        patience: 3
+    NGCF:
+      meta:
+        validation_rate: 5
+        validation_metric: nDCG@10
+      epochs: 100
+      batch_size: 2048
+      factors: 64
+      n_layers: 2
+      node_dropout: 0.1
+      mess_dropout: 0.1
+      lr: 0.0005
+      l_w: 0.0001

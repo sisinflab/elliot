@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import copy
 from functools import partial, reduce
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, TYPE_CHECKING
 from dataclasses import dataclass
 from collections import OrderedDict
 from itertools import product
@@ -19,8 +19,10 @@ from hyperopt.pyll import rec_eval
 
 from elliot.hyperoptimization import hyperopt_rstate, patch_hyperopt, to_native
 from elliot.namespace import RecommenderConfig
-from elliot.recommender import AbstractRecommender
 from elliot.utils.enums import OptimizationAlgorithm, SearchSpace
+
+if TYPE_CHECKING:
+    from elliot.recommender import AbstractRecommender
 
 patch_hyperopt()
 

@@ -1,0 +1,68 @@
+# Latent factor models (elliot/recommender/latent_factor_models): BPRMF, iALS, BPRMFBatch, FM.
+# BPRMF and iALS are numpy models updating themselves at every batch; BPRMFBatch and FM
+# are torch models. FM also uses the item attributes of the ItemAttributes loader as
+# features. BPRMFBatch shows a hyperparameter search (TPE over 10 trials).
+# Run: python start_experiments.py --config sample_latent_factor_models
+experiment:
+  dataset: movielens_1m
+  data_config:
+    strategy: dataset
+    dataset_path: ../data/{0}/dataset.tsv
+    side_information:
+      - dataloader: ItemAttributes
+        attribute_file: ../data/{0}/map.tsv
+  splitting:
+    test_splitting:
+      strategy: random_subsampling
+      test_ratio: 0.2
+    validation_splitting:
+      strategy: random_subsampling
+      test_ratio: 0.1
+  top_k: 10
+  evaluation:
+    cutoffs: [10]
+    simple_metrics: [nDCG, HR, Precision, Recall]
+    protocol:
+      target: all  # all | first | last | random | successive: all but `all` need a temporal splitting
+      mask_seen: True  # Exclude the items seen in training from the rankings
+      # negative_sampling:  # Rank the test items among sampled negatives, not among every item
+      #   strategy: random  # random | fixed (negatives read from read_folder)
+      #   num_negatives: 99
+  models:
+    BPRMF:
+      meta:
+        validation_rate: 5
+      epochs: 20
+      factors: 64
+      lr: 0.05
+      l_u: 0.0025
+      l_pos: 0.0025
+      l_neg: 0.00025
+    iALS:
+      epochs: 10
+      factors: 64
+      alpha: 1.0
+      epsilon: 1.0
+      l_w: 0.1
+    BPRMFBatch:
+      meta:
+        hyper_opt_alg: tpe
+        hyper_max_evals: 10
+        validation_metric: nDCG@10
+        validation_rate: 5
+      epochs: 50
+      batch_size: 2048
+      factors: [32, 64, 128]
+      lr: [loguniform, -9, -4]
+      l_w: [quniform, 0, 0.001, 0.0001]
+      early_stopping:
+        monitor: nDCG@10
+        patience: 3
+    FM:
+      meta:
+        validation_rate: 5
+      epochs: 20
+      batch_size: 2048
+      factors: 64
+      lr: 0.001
+      l_w: 0.0001

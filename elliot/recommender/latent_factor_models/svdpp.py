@@ -12,6 +12,7 @@ from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.init import xavier_uniform_init
+from elliot.recommender.losses import L2Loss
 from elliot.utils.registry import model_registry
 
 
@@ -19,9 +20,9 @@ from elliot.utils.registry import model_registry
 class SVDpp(TorchRecommender):
     # Model hyperparameters
     factors: int = 10
-    learning_rate: float = 0.001
-    lambda_weights: float = 0.1
-    lambda_bias: float = 0.001
+    lr: float = 0.001
+    l_w: float = 0.1
+    l_b: float = 0.001
 
     def __init__(
         self,
@@ -50,7 +51,8 @@ class SVDpp(TorchRecommender):
 
         # Loss and optimizer
         self.loss = nn.MSELoss()
-        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.learning_rate)
+        self.reg_loss = L2Loss()
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
 
         # Sampler configuration
         self.sampler_config = {
@@ -90,17 +92,10 @@ class SVDpp(TorchRecommender):
             mode='mean'
         )
         reg = (
-            self.lambda_weights * (
-                self.user_mf_embedding.weight[user].pow(2).sum() +
-                self.item_mf_embedding.weight[item].pow(2).sum() +
-                y_reg.sum()
-            ) +
-            self.lambda_bias * (
-                self.user_bias_embedding.weight[user].pow(2).sum() +
-                self.item_bias_embedding.weight[item].pow(2).sum()
-            )
+            self.l_w * (self.reg_loss(self.user_mf_embedding(user), self.item_mf_embedding(item)) + y_reg.sum()) +
+            self.l_b * self.reg_loss(self.user_bias_embedding(user), self.item_bias_embedding(item))
         ) / len(user)
-        loss = self.loss(label.float(), output) + reg
+        loss = self.loss(output, label.float()) + reg
 
         return loss
 

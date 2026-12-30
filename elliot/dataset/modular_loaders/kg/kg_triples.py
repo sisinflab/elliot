@@ -18,7 +18,7 @@ from elliot.utils.registry import side_info_registry
         "kg_test_ii_triples": EntityAxis.ITEM,
     }
 )
-class KGTriplesLoader(AbstractLoader):
+class KGTriples(AbstractLoader):
     """Knowledge-graph `(head, relation, tail)` triples, read from one required
     (`kg_train`) and up to four optional (`kg_dev`/`kg_test`/`kg_test_i`/`kg_test_ii`)
     whitespace- or tab-separated files, and vectorized into the canonical

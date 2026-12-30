@@ -17,14 +17,14 @@ class Caser(SequentialRecommender):
     For further details, please refer to the `paper <https://doi.org/10.1145/3159652.3159656>`_
 
     Args:
-        embedding_size: Dimension of the item and user embeddings
+        factors: Dimension of the item and user embeddings
         n_h: Number of horizontal convolutional filters per filter height
         n_v: Number of vertical convolutional filters
         h_max: Maximum height of the horizontal convolutional filters, which
             span every height from 1 to h_max. 0 (the default) uses max_seq_len,
             as in the paper; larger values are capped at max_seq_len
-        dropout_prob: Dropout applied before the fully-connected layers
-        reg_weight: L2 regularization weight over the embeddings used in a batch
+        dropout: Dropout applied before the fully-connected layers
+        l_w: L2 regularization weight over the embeddings used in a batch
         weight_decay: Weight decay passed to the Adam optimizer
         neg_samples: Number of negative items sampled per positive (0 disables
             negative sampling and switches to a full-catalog cross-entropy loss)
@@ -39,14 +39,14 @@ class Caser(SequentialRecommender):
         Caser:
           meta:
             save_recs: True
-          learning_rate: 0.001
+          lr: 0.001
           epochs: 50
           batch_size: 256
-          embedding_size: 64
+          factors: 64
           n_h: 8
           n_v: 4
           h_max: 4
-          dropout_prob: 0.5
+          dropout: 0.5
           neg_samples: 1
           max_seq_len: 10
           target_len: 1
@@ -60,14 +60,14 @@ class Caser(SequentialRecommender):
     """
 
     # Model hyperparameters
-    embedding_size: int = 64
+    factors: int = 64
     n_h: int = 8
     n_v: int = 4
     h_max: int = 0
-    dropout_prob: float = 0.5
-    reg_weight: float = 0.0
+    dropout: float = 0.5
+    l_w: float = 0.0
     weight_decay: float = 0.0
-    learning_rate: float = 0.001
+    lr: float = 0.001
     neg_samples: int = 1
     max_seq_len: int = 20
     target_len: int = 1
@@ -84,10 +84,10 @@ class Caser(SequentialRecommender):
         super().__init__(params, seed, interactions, sessions, *args, **kwargs)
 
         # Embeddings
-        self.user_embedding = nn.Embedding(self._num_users, self.embedding_size)
+        self.user_embedding = nn.Embedding(self._num_users, self.factors)
         # Item ids [0, n_items) are real items; n_items is the padding token
         self.item_embedding = nn.Embedding(
-            self._num_items + 1, self.embedding_size, padding_idx=self._num_items
+            self._num_items + 1, self.factors, padding_idx=self._num_items
         )
 
         # Horizontal filter heights: [1, h_max], h_max defaulting to (and capped at) max_seq_len
@@ -100,17 +100,17 @@ class Caser(SequentialRecommender):
         self.conv_v = nn.Linear(self.max_seq_len, self.n_v)
         # Horizontal filters
         self.conv_h = nn.ModuleList([
-            nn.Conv1d(in_channels=self.embedding_size, out_channels=self.n_h, kernel_size=h)
+            nn.Conv1d(in_channels=self.factors, out_channels=self.n_h, kernel_size=h)
             for h in range(1, self._h_max + 1)
         ])
 
         # Fully-connected layers
-        self.fc1_dim_v = self.n_v * self.embedding_size
+        self.fc1_dim_v = self.n_v * self.factors
         self.fc1_dim_h = self.n_h * self._h_max
-        self.fc1 = nn.Linear(self.fc1_dim_v + self.fc1_dim_h, self.embedding_size)
-        self.fc2 = nn.Linear(self.embedding_size + self.embedding_size, self.embedding_size)
+        self.fc1 = nn.Linear(self.fc1_dim_v + self.fc1_dim_h, self.factors)
+        self.fc2 = nn.Linear(self.factors + self.factors, self.factors)
 
-        self.dropout = nn.Dropout(self.dropout_prob)
+        self.fc_dropout = nn.Dropout(self.dropout)
         self.ac_conv = nn.ReLU()
         self.ac_fc = nn.ReLU()
 
@@ -121,7 +121,7 @@ class Caser(SequentialRecommender):
 
         # Optimizer
         self.optimizer = torch.optim.Adam(
-            self.parameters(), lr=self.learning_rate, weight_decay=self.weight_decay
+            self.parameters(), lr=self.lr, weight_decay=self.weight_decay
         )
 
         # Sampler configuration
@@ -147,13 +147,13 @@ class Caser(SequentialRecommender):
             item_seq (Tensor): Padded item sequences, shape `(batch, max_seq_len)`.
 
         Returns:
-            Tensor: The sequence output embedding, shape `(batch, embedding_size)`.
+            Tensor: The sequence output embedding, shape `(batch, factors)`.
         """
-        # (batch, embedding_size, max_seq_len): embedding dims as channels
+        # (batch, factors, max_seq_len): embedding dims as channels
         item_seq_emb = self.item_embedding(item_seq).transpose(1, 2)
         user_emb = self.user_embedding(user)
 
-        # (batch, embedding_size, n_v) -> (batch, n_v * embedding_size), filter-major
+        # (batch, factors, n_v) -> (batch, n_v * factors), filter-major
         out_v = self.conv_v(item_seq_emb).transpose(1, 2).reshape(-1, self.fc1_dim_v)
 
         # Each filter's activations are max-pooled over all its positions
@@ -161,7 +161,7 @@ class Caser(SequentialRecommender):
             [self.ac_conv(conv(item_seq_emb)).amax(dim=2) for conv in self.conv_h], 1
         )
 
-        conv_out = self.dropout(torch.cat([out_v, out_h], 1))
+        conv_out = self.fc_dropout(torch.cat([out_v, out_h], 1))
         z = self.ac_fc(self.fc1(conv_out))
         seq_output = self.ac_fc(self.fc2(torch.cat([z, user_emb], 1)))
         return seq_output
@@ -192,7 +192,7 @@ class Caser(SequentialRecommender):
             pos_score = torch.sum(seq_output.unsqueeze(1) * pos_items_emb, dim=-1)
             neg_score = torch.sum(seq_output.unsqueeze(1).unsqueeze(1) * neg_items_emb, dim=-1)
             main_loss = self.bpr_loss(pos_score, neg_score)
-            reg_loss = self.reg_weight * self.reg_loss(
+            reg_loss = self.l_w * self.reg_loss(
                 self.item_embedding(item_seq), self.user_embedding(user), pos_items_emb, neg_items_emb
             )
         else:
@@ -203,7 +203,7 @@ class Caser(SequentialRecommender):
             # context embedding, so it's the same logits scored against each
             logits = logits.unsqueeze(1).expand(-1, self.target_len, -1).reshape(-1, logits.size(-1))
             main_loss = self.ce_loss(logits, pos_item.reshape(-1))
-            reg_loss = self.reg_weight * self.reg_loss(
+            reg_loss = self.l_w * self.reg_loss(
                 self.item_embedding(item_seq), self.user_embedding(user), pos_items_emb
             )
 

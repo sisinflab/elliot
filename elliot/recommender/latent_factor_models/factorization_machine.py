@@ -27,7 +27,7 @@ class FM(ContextRecommender):
     Args:
         factors: Number of factors of feature embeddings
         lr: Learning rate
-        reg: Regularization coefficient
+        l_w: Regularization coefficient
 
     To include the recommendation model, add it to the config file adopting the following pattern:
 
@@ -41,7 +41,7 @@ class FM(ContextRecommender):
           batch_size: 512
           factors: 10
           lr: 0.001
-          reg: 0.1
+          l_w: 0.1
     """
 
     loaders = ["ItemAttributes"]
@@ -49,7 +49,7 @@ class FM(ContextRecommender):
     # Model hyperparameters
     factors: int = 10
     lr: float = 0.001
-    reg: float = 0.1
+    l_w: float = 0.1
 
     def __init__(
         self,
@@ -104,7 +104,7 @@ class FM(ContextRecommender):
 
         output, embeddings = self.forward(user, item)
 
-        reg = self.reg * self.reg_loss(embeddings)
+        reg = self.l_w * self.reg_loss(embeddings)
         loss = self.loss(output, label.float()) + reg
 
         return loss

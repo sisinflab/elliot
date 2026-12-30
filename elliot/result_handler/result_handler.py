@@ -8,6 +8,7 @@ from enum import Enum
 
 from elliot.evaluation.statistical_significance import PairedTTest, WilcoxonTest
 from elliot.namespace import ExperimentConfig, ResultsConfig, split_metric
+from elliot.result_handler.result_utils import attach_test_fold_stats
 from elliot.utils.enums import StatTest
 from elliot.utils.write import Writer
 
@@ -40,6 +41,31 @@ class ResultHandler:
         self.trials = {}   # model_name -> list[dict]
 
         self._suffix = f"_relthreshold_{self.rel_threshold}"
+
+    def add_model(self, model_name, fold_results, fold_trials=None):
+        """Keep, of the test folds of a model, the one of lowest loss (the first if no
+        fold has a loss, e.g. a `ProxyRecommender`), with its trials and, with
+        `save_fold_stats`, the mean and std of the test results over the folds.
+
+        Args:
+            model_name (str): Name of the configured model.
+            fold_results (list): The results of every test fold.
+            fold_trials (list, optional): The trials of every test fold (an empty list
+                for a fold without hyperparameter search).
+
+        Returns:
+            int: The index of the best test fold.
+        """
+        losses = [np.inf if result["loss"] is None else result["loss"] for result in fold_results]
+        best = int(np.argmin(losses))
+        best_eval = fold_results[best]
+
+        if self.results_config.save_fold_stats:
+            attach_test_fold_stats(best_eval, fold_results)
+        self.add_oneshot_recommender(**best_eval)
+        if fold_trials:
+            self.add_trials(fold_trials[best], name=model_name)
+        return best
 
     def add_oneshot_recommender(self, **kwargs):
         self.results[kwargs["name"]] = kwargs

@@ -1,11 +1,11 @@
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.base_recommender import KnowledgeAwareMixin, TorchRecommender
 from elliot.recommender.init import xavier_normal_init
+from elliot.recommender.losses import BPRLoss, L2Loss
 from elliot.utils.registry import model_registry
 
 
@@ -26,13 +26,14 @@ class CKE(KnowledgeAwareMixin, TorchRecommender):
     triples, ranking an observed tail above a corrupted one.
 
     Args:
-        learning_rate: Learning rate
+        lr: Learning rate
         epochs: Number of epochs
         factors: Embedding size for users/items/entities
         kg_factors: Embedding size of the KG's TransR relation space
         batch_size: Batch size
-        reg_weights: (rec, kg) L2 regularization weights - respectively for the
-            user/item/entity embeddings, and for the KG (TransR) embeddings
+        l_w: L2 regularization weight of the user and item embeddings
+        l_kg: L2 regularization weight of the entity and relation (TransR) embeddings
+        l_proj: L2 regularization weight of the TransR projection matrices
 
     To include the recommendation model, add it to the config file adopting the following pattern:
 
@@ -42,23 +43,25 @@ class CKE(KnowledgeAwareMixin, TorchRecommender):
         CKE:
           meta:
             save_recs: True
-          learning_rate: 0.001
+          lr: 0.001
           epochs: 50
           batch_size: 1024
           factors: 64
           kg_factors: 64
-          reg_weights: (0.01, 0.01)
+          l_w: 0.0025
+          l_kg: 0.001
+          l_proj: 0.01
     """
 
-    loaders = ["KGTriplesLoader"]
+    loaders = ["KGTriples"]
 
     # Model hyperparameters
     factors: int = 64
     kg_factors: int = 64
-    learning_rate: float = 1e-3
-    lambda_UI: float = 2.5e-3
-    lambda_vr: float = 1e-3
-    lambda_M: float = 0.01
+    lr: float = 1e-3
+    l_w: float = 2.5e-3
+    l_kg: float = 1e-3
+    l_proj: float = 0.01
 
     def __init__(
         self,
@@ -78,8 +81,10 @@ class CKE(KnowledgeAwareMixin, TorchRecommender):
         # Per-relation TransR projection matrix, from entity space to relation space
         self.trans_w = nn.Embedding(self.n_relations, self.factors * self.kg_factors)
 
-        # Optimizer
-        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.learning_rate)
+        # Losses (summed over the batch) and optimizer
+        self.bpr_loss = BPRLoss(reduction="sum")
+        self.reg_loss = L2Loss()
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
 
         # Interaction sampler: one (user, pos, neg) triple per event
         self.sampler_config = {
@@ -142,7 +147,7 @@ class CKE(KnowledgeAwareMixin, TorchRecommender):
 
         pos_scores = (u_e * pos_e).sum(dim=1)
         neg_scores = (u_e * neg_e).sum(dim=1)
-        rec_loss = F.softplus(-(pos_scores - neg_scores)).sum()
+        rec_loss = self.bpr_loss(pos_scores, neg_scores)
 
         # TransR projections
         h_e = self._project_to_relation_space(h, r)
@@ -150,17 +155,16 @@ class CKE(KnowledgeAwareMixin, TorchRecommender):
         neg_t_e = self._project_to_relation_space(neg_t, r)
         r_e = self.relation_embedding(r)
 
-        # TransR: rank an observed tail (h + r ~= pos_t) above a corrupted one
-        pos_tail_score = (h_e + r_e - pos_t_e).pow(2).sum(dim=1)
-        neg_tail_score = (h_e + r_e - neg_t_e).pow(2).sum(dim=1)
-        kg_loss = F.softplus(-(neg_tail_score - pos_tail_score)).sum()
+        # TransR: rank an observed tail (h + r ~= pos_t) above a corrupted one,
+        # the plausibility of a triple being minus its distance
+        pos_tail_distance = (h_e + r_e - pos_t_e).pow(2).sum(dim=1)
+        neg_tail_distance = (h_e + r_e - neg_t_e).pow(2).sum(dim=1)
+        kg_loss = self.bpr_loss(-pos_tail_distance, -neg_tail_distance)
 
         # --- Regularization: separate Gaussian priors ---
 
         # CF side (paper's lambda_U, lambda_I): user vectors + item *offset* vectors only.
-        rec_reg = self.lambda_UI * 0.5 * (
-            u_e.pow(2).sum() + pos_offset_e.pow(2).sum() + neg_offset_e.pow(2).sum()
-        )
+        rec_reg = self.l_w * 0.5 * self.reg_loss(u_e, pos_offset_e, neg_offset_e)
 
         # KG side (paper's lambda_v, lambda_r, lambda_M): raw entity embeddings
         # for every entity touched this step (both the explicit KG triple
@@ -171,11 +175,10 @@ class CKE(KnowledgeAwareMixin, TorchRecommender):
         neg_t_ent_e = self.entity_embedding(neg_t)
         trans_w_r = self.trans_w(r)
 
-        kg_reg = self.lambda_vr * 0.5 * (
-            h_ent_e.pow(2).sum() + pos_t_ent_e.pow(2).sum() + neg_t_ent_e.pow(2).sum()
-            + pos_struct_e.pow(2).sum() + neg_struct_e.pow(2).sum()
-            + r_e.pow(2).sum()
-        ) + self.lambda_M * 0.5 * trans_w_r.pow(2).sum()
+        kg_reg = (
+            self.l_kg * 0.5 * self.reg_loss(h_ent_e, pos_t_ent_e, neg_t_ent_e, pos_struct_e, neg_struct_e, r_e) +
+            self.l_proj * 0.5 * self.reg_loss(trans_w_r)
+        )
 
         return rec_loss + kg_loss + rec_reg + kg_reg
 

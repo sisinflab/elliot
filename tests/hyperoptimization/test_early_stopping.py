@@ -1,9 +1,9 @@
 import pytest
 
 from elliot.namespace import EarlyStoppingConfig
-from elliot.recommender.early_stopping import EarlyStopping
+from elliot.hyperoptimization.early_stopping import EarlyStopping
 
-from tests.recommender import params_early_stopping_fail as p
+from tests.hyperoptimization import params_early_stopping_fail as p
 
 metric = "nDCG"
 cutoff = 10

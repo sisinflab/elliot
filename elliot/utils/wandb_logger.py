@@ -1,9 +1,15 @@
 """
-Optional Weights & Biases tracking helpers.
+Optional Weights & Biases tracking.
 
-Behavior:
-- if W&B is configured, create one run per hyperopt trial
-- log trial trends and metadata in the corresponding trial run
+An experiment is tracked inside `tracking(config, config_path)`, which logs in (online
+mode), groups the runs of the experiment and, at its end, logs a summary run comparing
+the best test results of every model. Within it:
+- every configuration trained on a test fold gets its own run (`log_trial`), with its
+  training and validation trends averaged over the validation folds: every trial of a
+  hyperparameter search, and the single configuration of a model with fixed
+  hyperparameters;
+- `collect_best_model_result` collects the best test results of a model for the summary.
+Outside it, or with W&B disabled, every function is a no-op.
 """
 
 from __future__ import annotations
@@ -11,9 +17,14 @@ from __future__ import annotations
 import json
 import os
 import platform
+import socket
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional, Literal
+
+from elliot.utils import logging
 
 
 @dataclass
@@ -21,7 +32,6 @@ class _WandBState:
     mode: Optional[Literal["online", "offline", "disabled"]] = None
     project: Optional[str] = None
     experiment_group: Optional[str] = None
-    active_model: Optional[str] = None
     summary_rows: list = None
     summary_metric_keys: set = None
 
@@ -86,8 +96,9 @@ def _slugify(value: str) -> str:
 
 
 def _trial_hparams_label(hyperparams: Optional[dict], max_len: int = 120) -> str:
+    # No sampled hyperparameters: the configuration of a model with fixed ones
     if not isinstance(hyperparams, dict) or not hyperparams:
-        return "default"
+        return "fixed"
     parts = []
     for key in sorted(hyperparams.keys()):
         value = hyperparams.get(key)
@@ -196,80 +207,115 @@ def _collect_system_metrics() -> dict:
     return metrics
 
 
-def init_tracking(mode, config, logger=None):
-    """Initialize W&B tracking state for the current experiment.
-
-    This function sets the shared tracking context (project, group, and
-    runtime state) only once per process. If mode is "disabled", tracking
-    remains inactive and no W&B runs are created.
-
-    Args:
-        mode (Literal["online", "offline", "disabled"]): W&B execution mode
-            resolved during setup.
-        config (ExperimentConfig): Experiment configuration namespace.
-        logger (logging.Logger, optional): Elliot logger used for status logs.
-    """
-
-    # if already enabled exit
-    if STATE.mode is not None:
-        return
-
-    STATE.mode = mode
-
-    if mode not in ["online", "offline", "disabled"]:
-        raise ValueError(f"Invalid mode: {mode}")
-
-    if STATE.mode == "disabled":
-        return
-
-    if mode in {"online", "offline"}:
-        STATE.project = config.wandb.project
-        STATE.experiment_group = f"{_base_name(config)}-{_timestamp()}"
-        STATE.active_model = None
-        STATE.summary_rows = []
-        STATE.summary_metric_keys = set()
-
-        if logger is not None:
-            logger.info(
-                f"Weights & Biases tracking enabled in mode {STATE.mode}",
-                extra={"context": {"project": STATE.project, "group": STATE.experiment_group}},
-            )
-
-        return
-
-
-def start_model_run(config, model_name: str, logger=None):
-    """Track currently active model in W&B state.
-
-    With trial-level logging, no run is opened at model scope. The function
-    stores model metadata for compatibility with the existing call sites.
+@contextmanager
+def tracking(config, config_path: str = ""):
+    """Track the experiment on W&B, as `config.wandb` says, for the duration of the
+    block: on entering, log in (online mode) and group the runs of the experiment; on
+    leaving without errors, log the summary run. The tracking state is reset in any case.
 
     Args:
-        config (ExperimentConfig): Experiment configuration namespace.
-        model_name (str): Name of the model currently being processed.
-        logger (logging.Logger, optional): Elliot logger used for status logs.
+        config (ExperimentConfig): Experiment configuration.
+        config_path (str): Path of the configuration file, whose folder may hold the
+            `.env` file with `WANDB_API_KEY`.
     """
+    try:
+        _start(config, config_path)
+        yield
+        _log_summary_table(config)
+    finally:
+        _reset()
 
-    if STATE.mode not in ["online", "offline"]:
+
+def _enabled() -> bool:
+    return STATE.mode in {"online", "offline"}
+
+
+def _start(config, config_path: str):
+    logger = logging.get_logger(__name__)
+    STATE.mode = config.wandb.mode if config.wandb is not None else "disabled"
+    if not _enabled():
+        logger.info("W&B disabled by configuration")
         return
 
-    STATE.active_model = model_name
+    STATE.project = config.wandb.project
+    STATE.experiment_group = f"{_base_name(config)}-{_timestamp()}"
+    STATE.summary_rows = []
+    STATE.summary_metric_keys = set()
+    if STATE.mode == "online":
+        _login(config_path)
+    logger.info(
+        f"Weights & Biases tracking enabled in mode {STATE.mode}",
+        extra={"context": {"project": STATE.project, "group": STATE.experiment_group}},
+    )
 
-    if logger is not None:
-        logger.info(
-            "Weights & Biases model context initialized",
-            extra={
-                "context": {
-                    "project": STATE.project,
-                    "group": STATE.experiment_group,
-                    "model": STATE.active_model,
-                    "mode": STATE.mode,
-                }
-            },
+
+def _reset():
+    STATE.mode = None
+    STATE.project = None
+    STATE.experiment_group = None
+    STATE.summary_rows = None
+    STATE.summary_metric_keys = None
+
+
+def _login(config_path: str):
+    """Log in to W&B with `WANDB_API_KEY`, read from the environment or, failing that,
+    from a `.env` file in the working directory or beside the configuration file."""
+    import wandb
+
+    if not _has_online_connectivity():
+        raise RuntimeError(
+            "W&B online mode requires internet connectivity: unable to reach api.wandb.ai:443."
         )
 
+    if not os.environ.get("WANDB_API_KEY"):
+        _load_dotenv(Path.cwd() / ".env")
+        if config_path:
+            _load_dotenv(Path(config_path).resolve().parent / ".env")
 
-def log_hyperopt_trial(
+    api_key = os.environ.get("WANDB_API_KEY")
+    if not api_key:
+        raise RuntimeError("W&B online mode requires WANDB_API_KEY in the environment variables.")
+    if not wandb.login(key=api_key):
+        raise RuntimeError("W&B login failed with the provided WANDB_API_KEY.")
+
+    logging.get_logger(__name__).info(
+        "W&B online login successful", extra={"context": {"project": STATE.project}}
+    )
+
+
+def _has_online_connectivity(host: str = "api.wandb.ai", port: int = 443, timeout: float = 3.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _load_dotenv(dotenv_path: Path):
+    """Set, from the `KEY=value` lines of a `.env` file, the environment variables not
+    already set (a missing file is ignored)."""
+    if not dotenv_path.is_file():
+        return
+
+    for raw_line in dotenv_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+
+        if not key:
+            continue
+
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+
+        os.environ.setdefault(key, value)
+
+
+def log_trial(
     *,
     config,
     model_name: str,
@@ -279,14 +325,15 @@ def log_hyperopt_trial(
     objective: Optional[dict],
     payload: Optional[dict],
 ):
-    """Log a single hyperparameter-search trial to a dedicated W&B run.
+    """Log a configuration trained on a test fold to a dedicated W&B run, with its
+    training and validation trends averaged over the validation folds: a trial of a
+    hyperparameter search or, `hyperparams` None, the single configuration of a model
+    with fixed hyperparameters.
 
-    The function records only training and validation trends for a trial run.
-
-    Logging is skipped when tracking mode is disabled.
+    Logging is skipped when tracking is disabled.
     """
 
-    if STATE.mode not in {"online", "offline"}:
+    if not _enabled():
         return
 
     metric = objective.get("metric") if objective else None
@@ -454,7 +501,7 @@ def collect_best_model_result(model_name: str, best_eval: Optional[dict], select
         selected_test_fold (int): 1-based index of the selected best test fold.
     """
 
-    if STATE.mode not in {"online", "offline"}:
+    if not _enabled():
         return
     if not isinstance(best_eval, dict):
         return
@@ -478,7 +525,7 @@ def collect_best_model_result(model_name: str, best_eval: Optional[dict], select
     )
 
 
-def log_summary_table(config, logger=None):
+def _log_summary_table(config):
     """Log a final W&B comparison table with best test results per model.
 
     A dedicated summary run is created in the current experiment group, where
@@ -490,10 +537,9 @@ def log_summary_table(config, logger=None):
 
     Args:
         config (ExperimentConfig): Experiment configuration namespace.
-        logger (logging.Logger, optional): Elliot logger used for status logs.
     """
 
-    if STATE.mode not in {'online', 'offline'} or not STATE.summary_rows:
+    if not _enabled() or not STATE.summary_rows:
         return
 
     import wandb
@@ -531,65 +577,18 @@ def log_summary_table(config, logger=None):
             table.add_data(*(values + metric_values))
 
         wandb.log({"comparison/test_results_table": table})
-        if logger is not None:
-            logger.info(
-                "Weights & Biases comparison table logged",
-                extra={
-                    "context": {
-                        "project": STATE.project,
-                        "group": STATE.experiment_group,
-                        "run_name": run_name,
-                        "rows": len(STATE.summary_rows),
-                        "metric_columns": len(metric_columns),
-                    }
-                },
-            )
+        logging.get_logger(__name__).info(
+            "Weights & Biases comparison table logged",
+            extra={
+                "context": {
+                    "project": STATE.project,
+                    "group": STATE.experiment_group,
+                    "run_name": run_name,
+                    "rows": len(STATE.summary_rows),
+                    "metric_columns": len(metric_columns),
+                }
+            },
+        )
     finally:
         run.finish()
 
-
-def finish_model_run(logger=None):
-    """Clear active model metadata from W&B state.
-
-    With trial-level logging there is no open model-level run to close.
-
-    Args:
-        logger (logging.Logger, optional): Elliot logger used for status logs.
-    """
-
-    if STATE.mode not in {"online","offline"}:
-        return
-
-    if logger is not None:
-        logger.info(
-            "Weights & Biases model context cleared",
-            extra={"context": {"project": STATE.project, "model": STATE.active_model}},
-        )
-
-    STATE.active_model = None
-
-
-def finish(logger=None):
-    """Close W&B tracking for the experiment and reset global tracking state.
-
-    If a model run is still active, it is closed before resetting state.
-
-    Args:
-        logger (logging.Logger, optional): Elliot logger used for status logs.
-    """
-
-    if STATE.mode not in {"online","offline"}:
-        return
-
-    if logger is not None:
-        logger.info(
-            "Weights & Biases tracking closed",
-            extra={"context": {"project": STATE.project, "group": STATE.experiment_group}},
-        )
-
-    STATE.mode = None
-    STATE.project = None
-    STATE.experiment_group = None
-    STATE.active_model = None
-    STATE.summary_rows = []
-    STATE.summary_metric_keys = set()

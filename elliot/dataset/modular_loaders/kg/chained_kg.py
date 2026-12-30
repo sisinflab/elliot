@@ -17,7 +17,7 @@ class ChainedKG(AbstractLoader):
     """Categorical item features from a KG already flattened, outside Elliot, into a
     plain `item -> [feature id, ...]` map plus a `feature id -> predicate URI` lookup
     (used to filter features by predicate, via `properties`). For loading straight
-    from raw `(subject, predicate, object)` KG triples instead, see `KGFlexLoader`.
+    from raw `(subject, predicate, object)` KG triples instead, see `KGPathFeatures`.
     """
 
     map: str

@@ -1,53 +1,43 @@
+# GAN models (elliot/recommender/gan): IRGAN.
+# IRGAN (GANMixin) pretrains the discriminator for `d_pretrain_epochs` epochs, then the
+# generator for `g_pretrain_epochs`, without validation; then, at every batch of the
+# `epochs` training epochs, runs `d_steps` discriminator steps and `g_steps` generator steps.
+# Run: python start_experiments.py --config sample_gan
 experiment:
-  dataset: movielens_100k
+  dataset: movielens_1m
   data_config:
     strategy: dataset
-    dataset_path: ../data/movielens_100k/dataset.tsv
+    dataset_path: ../data/{0}/dataset.tsv
   splitting:
     test_splitting:
-        strategy: random_subsampling
-        test_ratio: 0.2
+      strategy: random_subsampling
+      test_ratio: 0.2
   top_k: 10
   evaluation:
-    simple_metrics: [HR, RMSE, ItemCoverage, PopREO, PopRSP]
-  gpu: 0
+    cutoffs: [10]
+    simple_metrics: [nDCG, HR, Precision, Recall]
+    protocol:
+      target: all  # all | first | last | random | successive: all but `all` need a temporal splitting
+      mask_seen: True  # Exclude the items seen in training from the rankings
+      # negative_sampling:  # Rank the test items among sampled negatives, not among every item
+      #   strategy: random  # random | fixed (negatives read from read_folder)
+      #   num_negatives: 99
   models:
     IRGAN:
       meta:
-        hyper_opt_alg: grid
-        validation_rate: 5
-        verbose: True
-        save_weights: False
-        save_recs: False
-        validation_metric: HR
-      epochs: 10
-      batch_size: 128
-      factors: [50, 100]
-      lr: [0.00001, 0.0001]
-      l_w: 0.000001
-      l_b: 0
-      l_gan: 0.0001
-      predict_model: generator # You can chose also 'discriminator'
-      g_epochs: 2 # For each model epoch there are g_epochs generator epochs
-      d_epochs: 1 # For each model epoch there are d_epochs generator epochs
-      g_pretrain_epochs: [0, 2] # The epochs to pre-train the generator
-      d_pretrain_epochs: [0, 2] # The epochs to pre-train the discriminator
-      sample_lambda: [0.2, 0.5]
-    CFGAN:
-      meta:
-        save_weights: False
-        save_recs: False
-        hyper_max_evals: 5
-        hyper_opt_alg: tpe
-        validation_metric: HR
-      epochs: 2
-      batch_size: 32
-      factors: [50, 100]
-      lr: [0.001, 0.1]
-      l_w: [0.00001, 0.01]
-      l_b: 0.001
-      l_gan: 0.001
-      g_epochs: [1, 5]
-      d_epochs: 1
-      s_zr: [0.001, 0.1]
-      s_pm: [0.001, 0.1]
+        validation_rate: 1
+        validation_metric: nDCG@10
+      epochs: 20
+      batch_size: 512
+      factors: 50
+      pretrain_lr: 2.0   # Learning rate of the pretraining
+      d_lr: 0.004        # Learning rate of the discriminator
+      g_lr: 0.01         # Learning rate of the generator
+      l_w: 0.1
+      l_b: 0.1
+      d_steps: 2
+      g_steps: 1
+      d_pretrain_epochs: 0
+      g_pretrain_epochs: 30
+      sample_lambda: 0.2
+      predict_model: generator  # or discriminator

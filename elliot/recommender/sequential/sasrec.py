@@ -17,13 +17,13 @@ class SASRec(SequentialRecommender):
     For further details, please refer to the `paper <https://doi.org/10.1109/ICDM.2018.00035>`_
 
     Args:
-        embedding_size: Dimension of the item/position embeddings
+        factors: Dimension of the item/position embeddings
         n_layers: Number of Transformer encoder layers
         n_heads: Number of self-attention heads
         inner_size: Dimension of the feed-forward layer inside each Transformer layer
-        dropout_prob: Dropout applied to the input embeddings
-        attn_dropout_prob: Dropout applied inside the Transformer encoder layers
-        reg_weight: L2 regularization weight over the embeddings used in a batch
+        dropout: Dropout applied to the input embeddings
+        attn_dropout: Dropout applied inside the Transformer encoder layers
+        l_w: L2 regularization weight over the embeddings used in a batch
         weight_decay: Weight decay passed to the Adam optimizer
         neg_samples: Number of negative items sampled per positive (0 disables
             negative sampling and switches to a full-catalog cross-entropy loss)
@@ -38,30 +38,30 @@ class SASRec(SequentialRecommender):
         SASRec:
           meta:
             save_recs: True
-          learning_rate: 0.001
+          lr: 0.001
           epochs: 50
           batch_size: 256
-          embedding_size: 64
+          factors: 64
           n_layers: 2
           n_heads: 2
           inner_size: 256
-          dropout_prob: 0.2
-          attn_dropout_prob: 0.2
+          dropout: 0.2
+          attn_dropout: 0.2
           neg_samples: 1
           max_seq_len: 10
           target_len: 1
     """
 
     # Model hyperparameters
-    embedding_size: int = 64
+    factors: int = 64
     n_layers: int = 2
     n_heads: int = 2
     inner_size: int = 256
-    dropout_prob: float = 0.2
-    attn_dropout_prob: float = 0.2
-    reg_weight: float = 0.0
+    dropout: float = 0.2
+    attn_dropout: float = 0.2
+    l_w: float = 0.0
     weight_decay: float = 0.0
-    learning_rate: float = 0.001
+    lr: float = 0.001
     neg_samples: int = 1
     max_seq_len: int = 20
     target_len: int = 1
@@ -80,18 +80,18 @@ class SASRec(SequentialRecommender):
         # Embeddings
         # Item ids [0, n_items) are real items; n_items is the padding token
         self.item_embedding = nn.Embedding(
-            self._num_items + 1, self.embedding_size, padding_idx=self._num_items
+            self._num_items + 1, self.factors, padding_idx=self._num_items
         )
-        self.position_embedding = nn.Embedding(self.max_seq_len, self.embedding_size)
-        self.emb_dropout = nn.Dropout(self.dropout_prob)
-        self.layernorm = nn.LayerNorm(self.embedding_size, eps=1e-8)
+        self.position_embedding = nn.Embedding(self.max_seq_len, self.factors)
+        self.emb_dropout = nn.Dropout(self.dropout)
+        self.layernorm = nn.LayerNorm(self.factors, eps=1e-8)
 
         # Transformer encoder
         encoder_layer = nn.TransformerEncoderLayer(
-            d_model=self.embedding_size,
+            d_model=self.factors,
             nhead=self.n_heads,
             dim_feedforward=self.inner_size,
-            dropout=self.attn_dropout_prob,
+            dropout=self.attn_dropout,
             activation="gelu",
             batch_first=True
         )
@@ -112,7 +112,7 @@ class SASRec(SequentialRecommender):
 
         # Optimizer
         self.optimizer = torch.optim.Adam(
-            self.parameters(), lr=self.learning_rate, weight_decay=self.weight_decay
+            self.parameters(), lr=self.lr, weight_decay=self.weight_decay
         )
 
         # Sampler configuration
@@ -138,7 +138,7 @@ class SASRec(SequentialRecommender):
 
         Returns:
             Tensor: The representation of the position right after the last real
-                item of each sequence, shape `(batch, embedding_size)`.
+                item of each sequence, shape `(batch, factors)`.
         """
         seq_len = item_seq.size(1)
         padding_mask = item_seq == self._num_items
@@ -178,7 +178,7 @@ class SASRec(SequentialRecommender):
             pos_score = torch.sum(seq_output.unsqueeze(1) * pos_items_emb, dim=-1)
             neg_score = torch.sum(seq_output.unsqueeze(1).unsqueeze(1) * neg_items_emb, dim=-1)
             main_loss = self.bpr_loss(pos_score, neg_score)
-            reg_loss = self.reg_weight * self.reg_loss(
+            reg_loss = self.l_w * self.reg_loss(
                 self.item_embedding(item_seq), pos_items_emb, neg_items_emb
             )
         else:
@@ -189,7 +189,7 @@ class SASRec(SequentialRecommender):
             # context embedding, so it's the same logits scored against each
             logits = logits.unsqueeze(1).expand(-1, self.target_len, -1).reshape(-1, logits.size(-1))
             main_loss = self.ce_loss(logits, pos_item.reshape(-1))
-            reg_loss = self.reg_weight * self.reg_loss(
+            reg_loss = self.l_w * self.reg_loss(
                 self.item_embedding(item_seq), pos_items_emb
             )
 

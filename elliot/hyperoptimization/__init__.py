@@ -16,10 +16,6 @@ from elliot.utils.enums import ModelType
 def get_trainer(model):
     """Return the trainer class of `model`, the one of its type (its training procedure).
     Trainers belong to the framework: models never define their own."""
-    from elliot.recommender import (
-        Trainer, TraditionalTrainer, GradientTrainer, PretrainTrainer, GANTrainer
-    )
-
     match model.__class__.type:
         case ModelType.ITERATIVE:
             return Trainer
@@ -89,6 +85,10 @@ def _patch_anneal():
     anneal.AnnealingAlgo.choose_ltv = choose_ltv
 
 
+from .early_stopping import EarlyStopping
+from .trainer import (
+    Trainer, TraditionalTrainer, GradientTrainer, PhasedTrainer, PretrainTrainer, GANTrainer
+)
 from .engine import HyperOptEngine, TuningResult
 from .model_coordinator import ModelCoordinator
 from .runner import (
@@ -96,6 +96,7 @@ from .runner import (
     run_hyperopt,
     run_single,
     run_proxy,
+    run_fold,
     run_evaluation,
     requires_hyperopt
 )

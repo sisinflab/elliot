@@ -11,7 +11,7 @@ from elliot.dataset.dataset import DataSet
 from elliot.utils.enums import DataLoadingStrategy, SessionStrategy
 from elliot.utils.read import Reader
 from elliot.utils import logging
-from elliot.utils.registry import side_info_registry
+from elliot.utils.registry import model_registry, side_info_registry
 
 
 class DataSetLoader:
@@ -77,9 +77,6 @@ class DataSetLoader:
         # Default to align side information with the observed training set when present
         if self.data_config.side_information:
             self.config.align_side_with_train = True
-
-        if self.config.config_test:
-            return
 
         self._load_main_data()
         self._init_side_information()
@@ -324,6 +321,25 @@ class DataSetLoader:
 
         if side_info_objs:
             self.side_information = SideInformation(side_info_objs)
+            # Count, for every loader, the configured models declaring it, so that its
+            # payload is dropped once the last of them is done (`release_side_information`)
+            self.side_information.mapped_uses(
+                name for model_name in self.config.models
+                for name in model_registry.get_class(model_name).loaders
+            )
+
+    def release_side_information(self, model_name: str):
+        """Report that `model_name` has finished every one of its folds: the side
+        information it declared (its class's `loaders`) is dropped once no other
+        configured model still needs it. A no-op without side information.
+
+        Args:
+            model_name (str): Name of the configured model.
+        """
+        if self.side_information is None:
+            return
+        for loader_name in model_registry.get_class(model_name).loaders:
+            self.side_information.marked_as_done(loader_name)
 
     def _preprocess_data(self):
         """Apply user/item filtering based on side information, and basic cleanup.
@@ -618,40 +634,3 @@ class DataSetLoader:
 
         return train_val_data, main_data
 
-
-def build_mock_dataset(config: ExperimentConfig) -> Tuple[List[List[DataSet]], List[DataSet]]:
-    """Build a single `DataSet` wrapping random train/test interactions, for
-    lightweight tests/config checks that need a `DataSet` shape without a real
-    dataset on disk.
-
-    Args:
-        config (ExperimentConfig): Experiment configuration object.
-
-    Returns:
-        Tuple[List[List[DataSet]], List[DataSet]]: `([[test_data_object]],
-            [test_data_object])`, mirroring `DataSetLoader.build()`'s return shape.
-    """
-    names = ["userId", "itemId", "rating"]
-    np.random.seed(config.random_seed)
-
-    # Random synthetic interactions, just to exercise the DataSet shape
-    train = np.hstack((
-        np.random.randint(0, 5 * 20, size=(5 * 20, 2)),
-        np.random.randint(0, 2, size=(5 * 20, 1))
-    ))
-    test = np.hstack((
-        np.random.randint(0, 5 * 20, size=(5 * 20, 2)),
-        np.random.randint(0, 2, size=(5 * 20, 1))
-    ))
-
-    train = pd.DataFrame(np.array(train), columns=names)
-    test = pd.DataFrame(np.array(test), columns=names)
-
-    test_data_object = DataSet(
-        config=config,
-        train_data=train,
-        eval_data=test,
-        side_info=None
-    )
-
-    return [[test_data_object]], [test_data_object]

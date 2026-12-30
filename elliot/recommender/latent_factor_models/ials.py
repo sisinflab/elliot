@@ -26,7 +26,7 @@ class iALS(NumpyRecommender):
     factors: int = 10
     alpha: float = 1.0
     epsilon: float = 1.0
-    lambda_weights: float = 0.1
+    l_w: float = 0.1
     scaling: str = "linear"
 
     def __init__(
@@ -61,7 +61,7 @@ class iALS(NumpyRecommender):
 
         self.X_eye = sp.eye(self._num_users)
         self.Y_eye = sp.eye(self._num_items)
-        self.lambda_eye = self.lambda_weights * sp.eye(self.factors)
+        self.lambda_eye = self.l_w * sp.eye(self.factors)
 
         # Init embedding weights
         self.modules = [self.X, self.Y]

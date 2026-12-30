@@ -7,9 +7,10 @@ from torch_scatter import scatter_mean, scatter_sum
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GraphBasedMixin, KnowledgeAwareMixin, TorchRecommender
+from elliot.recommender.base_recommender import GraphMixin, KnowledgeAwareMixin, TorchRecommender
 from elliot.recommender.init import xavier_uniform_init
 from elliot.recommender.layers import RelationAwareEdgeDropout, RelationWeightedMeanAggregator, SparseDropout
+from elliot.recommender.losses import BPRLoss
 from elliot.utils.registry import model_registry
 
 
@@ -374,7 +375,7 @@ class ContrastHead(nn.Module):
 
 
 @model_registry.register()
-class KGRec(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
+class KGRec(KnowledgeAwareMixin, GraphMixin, TorchRecommender):
     """
     Knowledge Graph Self-Supervised Rationalization for Recommendation
 
@@ -389,21 +390,19 @@ class KGRec(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
     least/most explanatory.
 
     Args:
-        learning_rate: Learning rate
+        lr: Learning rate
         epochs: Number of epochs
         factors: Embedding size
         batch_size: Batch size
-        decay: L2 regularization weight for the user/entity embeddings
+        l_w: L2 regularization weight for the user/entity embeddings
         n_layers: Number of context hops (graph convolution layers)
-        node_dropout: Whether to apply node dropout
-        node_dropout_rate: Node dropout ratio
-        mess_dropout: Whether to apply message dropout
-        mess_dropout_rate: Message dropout ratio
-        mae_coef: Weight of the masked-edge-modeling loss
+        node_dropout: Node dropout rate (0 disables it)
+        mess_dropout: Message dropout rate (0 disables it)
+        l_mae: Weight of the masked-edge-modeling loss
         mae_msize: Number of (attention-selected) KG edges masked per step
-        cl_coef: Weight of the contrastive loss
+        l_cl: Weight of the contrastive loss
         cl_tau: Contrastive loss temperature
-        cl_drop_ratio: Fraction of edges dropped when building each contrastive view
+        cl_dropout: Fraction of edges dropped when building each contrastive view
 
     To include the recommendation model, add it to the config file adopting the following pattern:
 
@@ -413,39 +412,35 @@ class KGRec(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
         KGRec:
           meta:
             save_recs: True
-          learning_rate: 0.0001
+          lr: 0.0001
           epochs: 50
           batch_size: 1024
           factors: 64
           n_layers: 3
-          decay: 0.00001
-          node_dropout: True
-          node_dropout_rate: 0.5
-          mess_dropout: True
-          mess_dropout_rate: 0.1
-          mae_coef: 0.1
+          l_w: 0.00001
+          node_dropout: 0.5
+          mess_dropout: 0.1
+          l_mae: 0.1
           mae_msize: 256
-          cl_coef: 0.01
+          l_cl: 0.01
           cl_tau: 1.0
-          cl_drop_ratio: 0.5
+          cl_dropout: 0.5
     """
 
-    loaders = ["KGTriplesLoader"]
+    loaders = ["KGTriples"]
 
     # Model hyperparameters
     factors: int = 64
     n_layers: int = 3
-    learning_rate: float = 1e-4
-    decay: float = 1e-5
-    node_dropout: bool = True
-    node_dropout_rate: float = 0.5
-    mess_dropout: bool = True
-    mess_dropout_rate: float = 0.1
-    mae_coef: float = 0.1
+    lr: float = 1e-4
+    l_w: float = 1e-5
+    node_dropout: float = 0.5
+    mess_dropout: float = 0.1
+    l_mae: float = 0.1
     mae_msize: int = 256
-    cl_coef: float = 0.01
+    l_cl: float = 0.01
     cl_tau: float = 1.0
-    cl_drop_ratio: float = 0.5
+    cl_dropout: float = 0.5
 
     def __init__(
         self,
@@ -480,17 +475,18 @@ class KGRec(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
             channel=self.factors,
             n_hops=self.n_layers,
             n_relations=self.n_relations,
-            mess_dropout_rate=self.mess_dropout_rate
+            mess_dropout_rate=self.mess_dropout
         )
         self.mae = MaskedEdgeModeling(mask_size=self.mae_msize)
-        self.contrast = ContrastHead(self.factors, tau=self.cl_tau, drop_ratio=self.cl_drop_ratio)
+        self.contrast = ContrastHead(self.factors, tau=self.cl_tau, drop_ratio=self.cl_dropout)
 
         # Node dropout over the KG edges and the user-entity interaction matrix
-        self.edge_dropout = RelationAwareEdgeDropout(self.node_dropout_rate)
-        self.sparse_dropout = SparseDropout(self.node_dropout_rate)
+        self.edge_dropout = RelationAwareEdgeDropout(self.node_dropout)
+        self.sparse_dropout = SparseDropout(self.node_dropout)
 
-        # Optimizer
-        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.learning_rate)
+        # Loss (summed over the batch) and optimizer
+        self.bpr_loss = BPRLoss(reduction="sum")
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
 
         # Sampler configuration
         self.sampler_config = {
@@ -515,7 +511,7 @@ class KGRec(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
             edge_index,
             edge_type,
             interact_mat,
-            mess_dropout=self.training and self.mess_dropout
+            mess_dropout=self.training and self.mess_dropout > 0
         )
 
         return user_gcn_emb, entity_gcn_emb
@@ -528,7 +524,7 @@ class KGRec(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
 
         # Relation-aware node dropout over the full KG graph
         edge_index, edge_type = self.edge_index, self.edge_type
-        if self.node_dropout:
+        if self.node_dropout > 0:
             edge_index, edge_type = self.edge_dropout(edge_index, edge_type)
 
         # Rationale (attention) scores over the dropped-down graph, plus each
@@ -548,7 +544,7 @@ class KGRec(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
 
         interact_mat = (
             self.sparse_dropout(self.interact_mat)
-            if self.node_dropout else self.interact_mat
+            if self.node_dropout > 0 else self.interact_mat
         )
 
         # Rec task: propagate over the masked-edge-modeling encoder graph
@@ -560,15 +556,15 @@ class KGRec(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
 
         pos_scores = (u_e * pos_e).sum(dim=1)
         neg_scores = (u_e * neg_e).sum(dim=1)
-        rec_loss = F.softplus(-(pos_scores - neg_scores)).sum()
+        rec_loss = self.bpr_loss(pos_scores, neg_scores)
 
-        reg_loss = self.decay * torch.mean(torch.stack([
+        reg_loss = self.l_w * torch.mean(torch.stack([
             0.5 * u_e.pow(2).sum(), 0.5 * pos_e.pow(2).sum(), 0.5 * neg_e.pow(2).sum()
         ]))
 
         # Masked-edge modeling: reconstruct the masked-out edges from the
         # encoder's contextualized entity embeddings
-        mae_loss = self.mae_coef * self.mae(
+        mae_loss = self.l_mae * self.mae(
             entity_gcn_emb, masked_edge_index, masked_edge_type, self.gcn.relation_emb
         )
 
@@ -591,7 +587,7 @@ class KGRec(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
             self.user_embed.weight, entity_emb, cl_interact_mat, mess_dropout=False
         )
 
-        cl_loss = self.cl_coef * self.contrast(
+        cl_loss = self.l_cl * self.contrast(
             item_view_ui[self.item_entity_ids], item_view_kg[self.item_entity_ids]
         )
 

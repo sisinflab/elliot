@@ -2,7 +2,7 @@
 Facade for running hyperparameter optimization and final evaluation.
 """
 
-from typing import List, Optional
+from typing import List, Optional, TYPE_CHECKING
 from dataclasses import dataclass
 import numpy as np
 
@@ -11,13 +11,15 @@ from elliot.hyperoptimization import get_trainer
 from elliot.hyperoptimization.engine import HyperOptEngine
 from elliot.hyperoptimization.model_coordinator import ModelCoordinator
 from elliot.namespace import RecommenderConfig, ExperimentConfig
-from elliot.recommender import AbstractRecommender
 from elliot.utils.registry import model_registry
+
+if TYPE_CHECKING:
+    from elliot.recommender import AbstractRecommender
 
 
 @dataclass(frozen=True)
 class RunOutcome:
-    best_model: AbstractRecommender
+    best_model: "AbstractRecommender"
     best_params: Optional[dict]
     results: dict
     trials: Optional[object]
@@ -139,6 +141,35 @@ def run_proxy(model_config, main_data, config):
         trials=None,
         all_trial_results=[]
     )
+
+
+def run_fold(
+    val_data: List[DataSet],
+    main_data: DataSet,
+    config: ExperimentConfig,
+    model_config: RecommenderConfig,
+    model_name: str,
+    test_fold_index: int
+) -> RunOutcome:
+    """Train a configured model on a test fold: a `ProxyRecommender` is read from its
+    file, a model with a search space is tuned (`run_hyperopt`), any other is trained
+    with its fixed hyperparameters (`run_single`).
+
+    Args:
+        val_data (List[DataSet]): The validation folds of the test fold.
+        main_data (DataSet): The test fold.
+        config (ExperimentConfig): Experiment configuration.
+        model_config (RecommenderConfig): Configuration of the model.
+        model_name (str): Name of the model.
+        test_fold_index (int): Index of the test fold.
+
+    Returns:
+        RunOutcome: The best model and its results.
+    """
+    if model_name.startswith("ProxyRecommender"):
+        return run_proxy(model_config, main_data, config)
+    run = run_hyperopt if requires_hyperopt(model_config) else run_single
+    return run(val_data, main_data, config, model_config, model_name, test_fold_index)
 
 
 def run_evaluation(main_data, config, model):

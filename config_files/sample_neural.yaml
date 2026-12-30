@@ -1,0 +1,54 @@
+# Neural models (elliot/recommender/neural): GeneralizedMF, NeuMF, NAIS.
+# Run: python start_experiments.py --config sample_neural
+experiment:
+  dataset: movielens_1m
+  data_config:
+    strategy: dataset
+    dataset_path: ../data/{0}/dataset.tsv
+  splitting:
+    test_splitting:
+      strategy: random_subsampling
+      test_ratio: 0.2
+  top_k: 10
+  evaluation:
+    cutoffs: [10]
+    simple_metrics: [nDCG, HR, Precision, Recall]
+    protocol:
+      target: all  # all | first | last | random | successive: all but `all` need a temporal splitting
+      mask_seen: True  # Exclude the items seen in training from the rankings
+      # negative_sampling:  # Rank the test items among sampled negatives, not among every item
+      #   strategy: random  # random | fixed (negatives read from read_folder)
+      #   num_negatives: 99
+  models:
+    GeneralizedMF:
+      meta:
+        validation_rate: 5
+      epochs: 20
+      batch_size: 2048
+      factors: 64
+      lr: 0.001
+    NeuMF:
+      meta:
+        validation_rate: 5
+      epochs: 20
+      batch_size: 2048
+      mf_factors: 32
+      mlp_factors: 32
+      mlp_hidden_size: (64, 32)
+      dropout: 0.1
+      lr: 0.001
+      neg_samples: 4  # Negatives per positive
+    NAIS:
+      meta:
+        validation_rate: 5
+      epochs: 10
+      batch_size: 2048
+      eval_batch_size: 512
+      factors: 64
+      algorithm: concat  # or prod
+      weight_size: 32
+      lr: 0.001
+      l_w: 0.001
+      l_b: 0.001
+      alpha: 0.5
+      beta: 0.5

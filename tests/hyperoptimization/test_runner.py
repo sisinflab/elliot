@@ -3,9 +3,10 @@ import pytest
 from elliot.dataset import DataSetLoader
 from elliot.evaluation.protocol import prepare_protocols
 from elliot.hyperoptimization import (
-    ModelCoordinator, run_hyperopt, run_single, run_proxy, run_evaluation, requires_hyperopt
+    ModelCoordinator, run_hyperopt, run_single, run_proxy, run_fold, run_evaluation, requires_hyperopt
 )
 from elliot.namespace import build_namespace
+from elliot.utils import wandb_logger
 from elliot.utils.folder import path_joiner
 
 from tests.hyperoptimization import hyperopt_dataset_path
@@ -80,7 +81,7 @@ class TestRunner:
         args = get_run_args("BPRMF", {
             "meta": {"hyper_opt_alg": "tpe", "hyper_max_evals": 3},
             "factors": ["quniform", 4, 16, 4],
-            "learning_rate": ["loguniform", -6, -2]
+            "lr": ["loguniform", -6, -2]
         })
 
         outcome = run_hyperopt(**args)
@@ -113,6 +114,54 @@ class TestRunner:
         assert outcome.best_params["path"] == recs_path
         assert outcome.results["name"] == "recs"
         assert outcome.results["loss"] is None
+
+    @pytest.mark.parametrize("model_dict,searched", [
+        ({"neighborhood": 3}, False),
+        ({"meta": {"hyper_opt_alg": "grid"}, "neighborhood": [3, 5]}, True)
+    ])
+    def test_run_fold(self, model_dict, searched):
+        args = get_run_args("ItemKNN", model_dict)
+
+        outcome = run_fold(**args)
+
+        assert (outcome.trials is not None) == searched
+
+    def test_run_fold_proxy(self, tmp_path):
+        recs_path = path_joiner(tmp_path, "recs.tsv")
+        with open(recs_path, "w") as file:
+            file.write("1\t1\t0.9\n")
+        args = get_run_args("ProxyRecommender", {"path": recs_path})
+
+        outcome = run_fold(**args)
+
+        assert outcome.trials is None
+        assert outcome.results["loss"] is None
+
+    @pytest.mark.parametrize("model_dict,expected", [
+        # Fixed hyperparameters: a single run, as WarpRec's single-sample search
+        ({"neighborhood": 3}, [None]),
+        ({"meta": {"hyper_opt_alg": "grid"}, "neighborhood": [3, 5]}, [3, 5])
+    ])
+    def test_every_configuration_logged(self, model_dict, expected, monkeypatch):
+        logged = []
+        monkeypatch.setattr(wandb_logger, "log_trial", lambda **kwargs: logged.append(kwargs))
+        args = get_run_args("ItemKNN", model_dict)
+
+        run_fold(**args)
+
+        neighborhoods = [run["hyperparams"] and run["hyperparams"]["neighborhood"] for run in logged]
+        assert sorted(neighborhoods, key=str) == expected
+        assert [run["trial_index"] for run in logged] == list(range(1, len(expected) + 1))
+
+    def test_fixed_configuration_logs_its_trend(self, monkeypatch):
+        logged = []
+        monkeypatch.setattr(wandb_logger, "log_trial", lambda **kwargs: logged.append(kwargs))
+        args = get_run_args("BPRMF", {"epochs": 2, "factors": 4})
+
+        run_fold(**args)
+
+        assert len(logged) == 1
+        assert logged[0]["payload"]["trend"]["epochs"] == [1, 2]
 
     def test_run_evaluation(self):
         args = get_run_args("ItemKNN", {"neighborhood": 3})

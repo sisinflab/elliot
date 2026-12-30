@@ -1,0 +1,48 @@
+# Sequential models (elliot/recommender/sequential): SASRec, GRU4Rec.
+# The interactions of each user, ordered in time, form its sequence: the test set holds
+# the last interaction of every user (temporal leave-one-out) and the models predict it
+# from the ones before (`evaluation.protocol.target: last`).
+# Run: python start_experiments.py --config sample_sequential
+experiment:
+  dataset: movielens_1m
+  data_config:
+    strategy: dataset
+    dataset_path: ../data/{0}/dataset.tsv
+  splitting:
+    test_splitting:
+      strategy: temporal_holdout
+      leave_n_out: 1
+  top_k: 20
+  evaluation:
+    cutoffs: [10, 20]
+    simple_metrics: [nDCG, HR, Recall, MRR]
+    protocol:
+      target: last  # Predict each user's last test item from everything before it (needs a temporal splitting)
+      mask_seen: True  # Exclude the items seen in training from the rankings
+      # negative_sampling:  # Rank the test items among sampled negatives, not among every item
+      #   strategy: random  # random | fixed (negatives read from read_folder)
+      #   num_negatives: 99
+  models:
+    SASRec:
+      meta:
+        validation_rate: 5
+      epochs: 50
+      batch_size: 2048
+      lr: 0.001
+      factors: 64
+      n_layers: 2
+      n_heads: 2
+      max_seq_len: 50
+      target_len: 3
+      neg_samples: 3
+    GRU4Rec:
+      meta:
+        validation_rate: 5
+      epochs: 50
+      batch_size: 2048
+      lr: 0.005
+      factors: 64
+      hidden_size: 64
+      max_seq_len: 20
+      target_len: 3
+      neg_samples: 3

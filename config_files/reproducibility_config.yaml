@@ -22,12 +22,11 @@ experiment:
     cutoffs: [10, 20, 50]
     simple_metrics: [nDCG, Recall, HR, Precision, MAP, MRR]
   gpu: 1
-  external_models_path: ../external/models/__init__.py
   models:
 #    Random:
 #      meta:
 #        save_recs: True
-#    external.MostPop:
+#    MostPop:
 #      meta:
 #        verbose: True
 #        save_recs: True
@@ -40,15 +39,15 @@ experiment:
 #      epochs: 50 # 256 original paper but 50 comes from NeuMF paper
 #      factors: [8, 16, 32, 64, 128, 256]
 #      lr: [0.001, 0.003, 0.01]
-#      reg: [0.001, 0.003, 0.01]
-#      m: [4,6,8]
+#      l_w: [0.001, 0.003, 0.01]
+#      neg_samples: [4,6,8]
 #    EASER: # from TOIS
 #      meta:
 #        verbose: True
 #        save_recs: True
 #        hyper_max_evals: 20
 #        hyper_opt_alg: tpe
-#      l2_norm: [uniform, 10, 10e7]
+#      l_w: [uniform, 10, 10e7]
 #    RP3beta: #from TOIS
 #      meta:
 #        hyper_max_evals: 20
@@ -71,7 +70,7 @@ experiment:
 #      factors: [uniform, 1, 200]
 #      alpha: [uniform, 10e-3, 50]
 #      epsilon: [uniform, 10e-3, 10]
-#      reg: [uniform, 10e-3, 10e-2]
+#      l_w: [uniform, 10e-3, 10e-2]
     NeuMF: #from the original paper + Rendle
       meta:
         hyper_max_evals: 50
@@ -86,7 +85,7 @@ experiment:
       batch_size: [64, 128, 256]
       epochs: 50
       lr: [0.0001, 0.0005, 0.001, 0.005]
-      m: [4,6,8]
+      neg_samples: [4,6,8]
 #    ItemKNN: #from TOIS
 #      meta:
 #        save_recs: True
@@ -114,8 +113,8 @@ experiment:
 #      batch_size: [64, 128, 256 ]
 #      intermediate_dim: 600
 #      latent_dim: 200
-#      dropout_pkeep: 0.5
-#      reg_lambda: [loguniform, -11.512925464970229, 0] # exploration taken from TOIS
+#      dropout: 0.5
+#      l_w: [loguniform, -11.512925464970229, 0] # exploration taken from TOIS
 #    BPRMF:
 #      meta:
 #        hyper_max_evals: 20

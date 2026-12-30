@@ -13,7 +13,7 @@ from elliot.utils.registry import side_info_registry
     format="embedding",
     entity_axis={"item_features": EntityAxis.ITEM}
 )
-class KGFlexLoader(AbstractLoader):
+class KGPathFeatures(AbstractLoader):
     """Categorical item features from raw KG triples: every `(predicate, object)` pair
     of a mapped item becomes a feature id. With `second_hop`, it also mines 2-hop path
     features: every `(predicate_x, predicate_y, object_y)` path reached via an item's

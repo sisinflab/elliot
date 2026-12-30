@@ -1,53 +1,44 @@
+# Adversarial models (elliot/recommender/adversarial): AMF.
+# AMF (PretrainMixin) trains `pretrain_epochs` epochs of BPR-MF, without validation,
+# then `epochs` epochs of adversarial training (APR).
+# Run: python start_experiments.py --config sample_adversarial
 experiment:
   dataset: movielens_1m
   data_config:
     strategy: dataset
-    dataset_path: ../data/movielens_1m/dataset.tsv
+    dataset_path: ../data/{0}/dataset.tsv
   splitting:
     test_splitting:
-        strategy: random_subsampling
-        test_ratio: 0.2
-  top_k: 50
+      strategy: random_subsampling
+      test_ratio: 0.2
+  top_k: 10
   evaluation:
-    cutoffs: 50
-    simple_metrics: [HR, nDCG, EFD, ACLT, APLT]
-    paired_ttest: True
-    wilcoxon_test: True
-  gpu: 0
+    cutoffs: [10]
+    simple_metrics: [nDCG, HR, Precision, Recall]
+    protocol:
+      target: all  # all | first | last | random | successive: all but `all` need a temporal splitting
+      mask_seen: True  # Exclude the items seen in training from the rankings
+      # negative_sampling:  # Rank the test items among sampled negatives, not among every item
+      #   strategy: random  # random | fixed (negatives read from read_folder)
+      #   num_negatives: 99
   models:
-    MSAPMF:
-      meta:
-        save_recs: False
-        hyper_max_evals: 5
-        hyper_opt_alg: tpe
-        eval_perturbations: True
-        validation_rate: 1
-      epochs: 2
-      batch_size: 256
-      factors: 10 # [quniform, 50, 100, 1]
-      lr: 0.001 # [loguniform, -2, -1]
-      l_w: 0.0001
-      l_b: 0.0001
-      eps: 0.5 # [uniform, 0.1, 0.5] # Magnitude of the Perturbation
-      l_adv: 1 # Adversarial Regularization Parameters
-      adversarial_epochs: 1 # [quniform, 4, 8, 1] # Number of final epochs to be run [APR starts from (epochs - adversarial_epochs) epoch]
-      eps_iter: 0.0625 # 2.5 * ε-test / num_steps (Iterative Perturbations)
-      nb_iter: 20  #Number of Iterative Perturbations (MSAP, Flairs '21)
     AMF:
       meta:
-        save_recs: False
-        hyper_max_evals: 5
-        hyper_opt_alg: tpe
-        eval_perturbations: True
         validation_rate: 1
-      epochs: 2
-      batch_size: 256
-      factors: 10 # [quniform, 50, 100, 1]
-      lr: 0.001 # [loguniform, -2, -1]
-      l_w: 0.0001
-      l_b: 0.0001
-      eps: 0.5 # [uniform, 0.1, 0.5] # Magnitude of the Perturbation
-      l_adv: 1 # Adversarial Regularization Parameters
-      adversarial_epochs: 1 # [quniform, 4, 8, 1] # Number of final epochs to be run [APR starts from (epochs - adversarial_epochs) epoch]
-      eps_iter: 0.0625 # 2.5 * ε-test / num_steps (Iterative Perturbations)
-      nb_iter: 20  #Number of Iterative Perturbations (MSAP, Flairs '21)
+        # Every evaluation also scores the model under the SSAP and MSAP perturbations
+        # of its embeddings, written apart to rec_cutoff_<k>_test_variant_results
+        eval_perturbations: True
+        # Write the weights once pretrained (pretrained-weights-<name>), to start
+        # later trainings from them with `load_pretrained: <path>`
+        save_pretrained: False
+      pretrain_epochs: 10
+      epochs: 5
+      batch_size: 512
+      factors: 64
+      lr: 0.001
+      l_w: 0.1
+      l_b: 0.001
+      eps: 0.5      # Magnitude of the perturbation
+      l_adv: 1.0    # Weight of the adversarial regularization
+      eps_iter: 0.0625  # Step of the iterative (MSAP) perturbation
+      nb_iter: 20       # Steps of the iterative (MSAP) perturbation

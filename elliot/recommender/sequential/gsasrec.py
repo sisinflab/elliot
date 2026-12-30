@@ -21,13 +21,13 @@ class gSASRec(SequentialRecommender):
     counters the overconfidence that negative sampling induces in plain BCE.
 
     Args:
-        embedding_size: Dimension of the item/position embeddings
+        factors: Dimension of the item/position embeddings
         n_layers: Number of Transformer encoder layers
         n_heads: Number of self-attention heads
         inner_size: Dimension of the feed-forward layer inside each Transformer layer
-        dropout_prob: Dropout applied to the input embeddings
-        attn_dropout_prob: Dropout applied inside the Transformer encoder layers
-        reg_weight: L2 regularization weight over the embeddings used in a batch
+        dropout: Dropout applied to the input embeddings
+        attn_dropout: Dropout applied inside the Transformer encoder layers
+        l_w: L2 regularization weight over the embeddings used in a batch
         weight_decay: Weight decay passed to the Adam optimizer
         neg_samples: Number of negative items sampled per positive (at least 1)
         gbce_t: gBCE calibration parameter in [0, 1]: 0 is the regular BCE loss,
@@ -44,15 +44,15 @@ class gSASRec(SequentialRecommender):
         gSASRec:
           meta:
             save_recs: True
-          learning_rate: 0.001
+          lr: 0.001
           epochs: 50
           batch_size: 256
-          embedding_size: 64
+          factors: 64
           n_layers: 2
           n_heads: 2
           inner_size: 256
-          dropout_prob: 0.2
-          attn_dropout_prob: 0.2
+          dropout: 0.2
+          attn_dropout: 0.2
           neg_samples: 256
           gbce_t: 0.75
           reuse_item_embeddings: False
@@ -60,15 +60,15 @@ class gSASRec(SequentialRecommender):
     """
 
     # Model hyperparameters
-    embedding_size: int = 64
+    factors: int = 64
     n_layers: int = 2
     n_heads: int = 2
     inner_size: int = 256
-    dropout_prob: float = 0.2
-    attn_dropout_prob: float = 0.2
-    reg_weight: float = 0.0
+    dropout: float = 0.2
+    attn_dropout: float = 0.2
+    l_w: float = 0.0
     weight_decay: float = 0.0
-    learning_rate: float = 0.001
+    lr: float = 0.001
     neg_samples: int = 256
     gbce_t: float = 0.75
     reuse_item_embeddings: bool = False
@@ -88,21 +88,21 @@ class gSASRec(SequentialRecommender):
         # Embeddings
         # Item ids [0, n_items) are real items; n_items is the padding token
         self.item_embedding = nn.Embedding(
-            self._num_items + 1, self.embedding_size, padding_idx=self._num_items
+            self._num_items + 1, self.factors, padding_idx=self._num_items
         )
         self.output_embedding = self.item_embedding if self.reuse_item_embeddings else nn.Embedding(
-            self._num_items + 1, self.embedding_size, padding_idx=self._num_items
+            self._num_items + 1, self.factors, padding_idx=self._num_items
         )
-        self.position_embedding = nn.Embedding(self.max_seq_len, self.embedding_size)
-        self.emb_dropout = nn.Dropout(self.dropout_prob)
-        self.layernorm = nn.LayerNorm(self.embedding_size, eps=1e-8)
+        self.position_embedding = nn.Embedding(self.max_seq_len, self.factors)
+        self.emb_dropout = nn.Dropout(self.dropout)
+        self.layernorm = nn.LayerNorm(self.factors, eps=1e-8)
 
         # Transformer encoder
         encoder_layer = nn.TransformerEncoderLayer(
-            d_model=self.embedding_size,
+            d_model=self.factors,
             nhead=self.n_heads,
             dim_feedforward=self.inner_size,
-            dropout=self.attn_dropout_prob,
+            dropout=self.attn_dropout,
             activation="gelu",
             batch_first=True
         )
@@ -122,7 +122,7 @@ class gSASRec(SequentialRecommender):
 
         # Optimizer
         self.optimizer = torch.optim.Adam(
-            self.parameters(), lr=self.learning_rate, weight_decay=self.weight_decay
+            self.parameters(), lr=self.lr, weight_decay=self.weight_decay
         )
 
         # Sampler configuration
@@ -151,7 +151,7 @@ class gSASRec(SequentialRecommender):
 
         Returns:
             Tensor: Per-position hidden states, each the representation of the
-                item following that position, shape `(batch, seq_len, embedding_size)`.
+                item following that position, shape `(batch, seq_len, factors)`.
         """
         seq_len = item_seq.size(1)
         padding_mask = item_seq == self._num_items
@@ -189,8 +189,8 @@ class gSASRec(SequentialRecommender):
         neg_score = torch.bmm(neg_items_emb, seq_output.unsqueeze(-1)).squeeze(-1)
         loss = self.gbce_loss(pos_score, neg_score)
 
-        if self.reg_weight > 0:
-            loss = loss + self.reg_weight * self.reg_loss(
+        if self.l_w > 0:
+            loss = loss + self.l_w * self.reg_loss(
                 self.item_embedding(item_seq), pos_items_emb, neg_items_emb
             )
 

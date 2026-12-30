@@ -163,7 +163,8 @@ class TestModelCoordinator:
 
         assert payload["status"] == STATUS_OK
         assert payload["params"]["neighborhood"] == 3
-        assert "trend" not in payload
+        # A fixed configuration carries its trend, as a trial: it is logged to W&B as well
+        assert payload["trend"]["epochs"] == [1]
 
     def test_train(self):
         coordinator = get_coordinator("ItemKNN", {"neighborhood": [3, 5]}, with_validation)

@@ -1,0 +1,40 @@
+experiment:
+  dataset: movielens_100k
+  random_seed: 42
+  binarize: True
+  data_config:
+    strategy: dataset
+    dataset_path: ../data/{0}/dataset.tsv
+  # Global temporal split: the last 10% of interactions in time go to test,
+  # then the last 10% of the remaining ones go to validation
+  splitting:
+    test_splitting:
+      strategy: fixed_timestamp
+      quantile: 0.9
+    validation_splitting:
+      strategy: fixed_timestamp
+      quantile: 0.9
+  top_k: 10
+  evaluation:
+    cutoffs: [10]
+    simple_metrics: [nDCG, HR, MRR]
+    protocol:
+      # all | first | last | random | successive (validation always uses last, unless all)
+      target: successive
+  models:
+    SASRec:
+      meta:
+        validation_metric: nDCG@10
+      epochs: 20
+      batch_size: 256
+      lr: 0.001
+      max_seq_len: 50
+      early_stopping:
+        patience: 5
+    BPRMFBatch:
+      meta:
+        validation_metric: nDCG@10
+      epochs: 20
+      batch_size: 512
+      factors: 64
+      lr: 0.001

@@ -11,7 +11,7 @@ from tests.data import data_folder, dataset_path
 current_path = path_joiner(__file__)
 
 
-def get_loader(side_information, dataset_file=None):
+def get_loader(side_information, dataset_file=None, models=None):
     config_data = {
         "experiment": {
             "dataset": "modular_loaders",
@@ -26,7 +26,8 @@ def get_loader(side_information, dataset_file=None):
                     "strategy": "random_subsampling",
                     "test_ratio": 0.2
                 }
-            }
+            },
+            "models": models or {}
         }
     }
     config = build_namespace(config_path=current_path, config_data=config_data)
@@ -93,6 +94,25 @@ class TestItemAttributes:
             "2": {"genre:Comedy", "decade:1990s"},
             "3": {"decade:1980s"},
         }
+
+
+    def test_released_after_its_last_model(self):
+        config = {
+            "dataloader": "ItemAttributes",
+            "attribute_file": path_joiner(self.data_path, "attributes.tsv"),
+        }
+        loader = get_loader(config, models={"ItemKNN": {}, "AttributeItemKNN": {}, "VSM": {}})
+        _, main_data = loader.build()
+        main_data[0].side_info.get("ItemAttributes")
+        payloads = loader.side_information._payloads
+
+        # Kept while a model declaring it still has to run
+        loader.release_side_information("ItemKNN")
+        loader.release_side_information("AttributeItemKNN")
+        assert payloads["ItemAttributes"] is not None
+
+        loader.release_side_information("VSM")
+        assert payloads["ItemAttributes"] is None
 
 
 class TestPairwiseLoaders:
@@ -164,12 +184,12 @@ class TestChainedKG:
         assert fold.side_info.get("ChainedKG") is payloads
 
 
-class TestKGFlexLoader:
+class TestKGPathFeatures:
     data_path = path_joiner(data_folder, "kgflex")
 
     def test_load_combines_first_and_second_order_features(self):
         config = {
-            "dataloader": "KGFlexLoader",
+            "dataloader": "KGPathFeatures",
             "mapping": path_joiner(self.data_path, "mapping.tsv"),
             "kg_train": path_joiner(self.data_path, "train.tsv"),
             "second_hop": path_joiner(self.data_path, "second_hop.tsv"),
@@ -184,20 +204,20 @@ class TestKGFlexLoader:
         assert len(payload.col_ids) > 0
 
 
-class TestKGTriplesLoader:
+class TestKGTriples:
     data_path = path_joiner(data_folder, "kg_triples")
 
     # CASE 1: kg_train holds raw KG ids directly (here plain "fN" strings) -
     # item_mapping bridges an item straight to that raw id, no entity_mapping needed
     def test_item_mapping_bridges_items_to_raw_kg_ids(self):
         config = {
-            "dataloader": "KGTriplesLoader",
+            "dataloader": "KGTriples",
             "kg_train": path_joiner(self.data_path, "kg_train_direct.txt"),
             "item_mapping": path_joiner(self.data_path, "item_mapping.tsv"),
         }
 
         loader = get_loader(config)
-        kg_completion = loader.side_information["KGTriplesLoader"]
+        kg_completion = loader.side_information["KGTriples"]
         payload = kg_completion.load()["kg_triples"]
 
         assert len(payload.heads) > 100
@@ -206,13 +226,13 @@ class TestKGTriplesLoader:
 
     def test_id2entity_is_still_valued_by_the_raw_kg_id(self):
         config = {
-            "dataloader": "KGTriplesLoader",
+            "dataloader": "KGTriples",
             "kg_train": path_joiner(self.data_path, "kg_train_direct.txt"),
             "item_mapping": path_joiner(self.data_path, "item_mapping.tsv"),
         }
 
         loader = get_loader(config)
-        payload = loader.side_information["KGTriplesLoader"].load()["kg_triples"]
+        payload = loader.side_information["KGTriples"].load()["kg_triples"]
 
         assert all(str(raw_id).startswith("f") for raw_id in payload.id2entity.values())
         assert all(str(raw_id).startswith("rel") for raw_id in payload.id2relation.values())
@@ -222,12 +242,12 @@ class TestKGTriplesLoader:
     # back to an identity bridge (domain id -> domain id)
     def test_no_item_mapping_falls_back_to_identity_bridge(self):
         config = {
-            "dataloader": "KGTriplesLoader",
+            "dataloader": "KGTriples",
             "kg_train": path_joiner(self.data_path, "kg_train_item_ids_match_dataset.txt"),
         }
 
         loader = get_loader(config)
-        kg_completion = loader.side_information["KGTriplesLoader"]
+        kg_completion = loader.side_information["KGTriples"]
         payload = kg_completion.load()["kg_triples"]
 
         assert len(payload.heads) == 20
@@ -241,14 +261,14 @@ class TestKGTriplesLoader:
     # actual entities
     def test_item_mapping_composed_through_entity_mapping(self):
         config = {
-            "dataloader": "KGTriplesLoader",
+            "dataloader": "KGTriples",
             "kg_train": path_joiner(self.data_path, "kg_train_remapped.tsv"),
             "item_mapping": path_joiner(self.data_path, "item_mapping.tsv"),
             "entity_mapping": path_joiner(self.data_path, "entity_mapping.tsv"),
         }
 
         payloads, _, loader = load_data(config)
-        kgin = loader.side_information["KGTriplesLoader"]
+        kgin = loader.side_information["KGTriples"]
 
         payload = payloads["kg_triples"]
         assert len(payload.heads) > 100
@@ -257,7 +277,7 @@ class TestKGTriplesLoader:
 
     def test_id2entity_and_id2relation_resolve_to_the_freebase_id(self):
         config = {
-            "dataloader": "KGTriplesLoader",
+            "dataloader": "KGTriples",
             "kg_train": path_joiner(self.data_path, "kg_train_remapped.tsv"),
             "item_mapping": path_joiner(self.data_path, "item_mapping.tsv"),
             "entity_mapping": path_joiner(self.data_path, "entity_mapping.tsv"),
@@ -274,7 +294,7 @@ class TestKGTriplesLoader:
 
     def test_built_index_assigns_item_entities_first(self):
         config = {
-            "dataloader": "KGTriplesLoader",
+            "dataloader": "KGTriples",
             "kg_train": path_joiner(self.data_path, "kg_train_remapped.tsv"),
             "item_mapping": path_joiner(self.data_path, "item_mapping.tsv"),
             "entity_mapping": path_joiner(self.data_path, "entity_mapping.tsv"),
@@ -292,7 +312,7 @@ class TestKGTriplesLoader:
 
     def test_defaults_to_memory_materialization(self):
         config = {
-            "dataloader": "KGTriplesLoader",
+            "dataloader": "KGTriples",
             "kg_train": path_joiner(self.data_path, "kg_train_remapped.tsv"),
             "item_mapping": path_joiner(self.data_path, "item_mapping.tsv"),
             "entity_mapping": path_joiner(self.data_path, "entity_mapping.tsv"),
@@ -300,7 +320,7 @@ class TestKGTriplesLoader:
 
         loader = get_loader(config)
 
-        assert loader.side_information["KGTriplesLoader"].materialization == Materialization.MEMORY
+        assert loader.side_information["KGTriples"].materialization == Materialization.MEMORY
 
 
 class TestInteractionsTextualAttributes:
@@ -362,12 +382,12 @@ class TestTextualAttribute:
         assert payload.dense is not None
 
 
-class TestVisualAttribute:
-    data_path = path_joiner(data_folder, "visual_attribute")
+class TestVisualAttributes:
+    data_path = path_joiner(data_folder, "visual_attributes")
 
     def test_load_uses_row_loader_for_mmap_default(self):
         config = {
-            "dataloader": "VisualAttribute",
+            "dataloader": "VisualAttributes",
             "visual_features": path_joiner(self.data_path, "features.npy"),
         }
 
@@ -380,7 +400,7 @@ class TestVisualAttribute:
 
     def test_materialization_memory_override_returns_dense_payload(self):
         config = {
-            "dataloader": "VisualAttribute",
+            "dataloader": "VisualAttributes",
             "visual_features": path_joiner(self.data_path, "features.npy"),
         }
         before_first_load=lambda loader: setattr(loader, "materialization", Materialization.MEMORY)
@@ -393,7 +413,7 @@ class TestVisualAttribute:
 
     def test_keeps_only_the_items_with_every_configured_feature(self):
         config = {
-            "dataloader": "VisualAttribute",
+            "dataloader": "VisualAttributes",
             "visual_features": path_joiner(self.data_path, "features.npy"),
             "visual_pca_features": path_joiner(self.data_path, "pca_features.npy"),
         }
@@ -409,7 +429,7 @@ class TestVisualAttribute:
 
     def test_rows_follow_the_ids_file(self):
         config = {
-            "dataloader": "VisualAttribute",
+            "dataloader": "VisualAttributes",
             "visual_pca_features": path_joiner(self.data_path, "pca_features.npy"),
         }
         before_first_load = lambda loader: setattr(loader, "materialization", Materialization.MEMORY)
@@ -480,12 +500,12 @@ class TestCrossLoaderIntersectionFailures:
     @pytest.mark.parametrize("config", [
         # kg_train's entities match no item, through item_mapping or the identity bridge
         {
-            "dataloader": "KGTriplesLoader",
+            "dataloader": "KGTriples",
             "kg_train": path_joiner(data_folder, "kg_triples", "kg_train_direct_unmatched.txt"),
             "item_mapping": path_joiner(data_folder, "kg_triples", "item_mapping_unmatched.tsv"),
         },
         {
-            "dataloader": "KGTriplesLoader",
+            "dataloader": "KGTriples",
             "kg_train": path_joiner(data_folder, "kg_triples", "kg_train_direct.txt"),
         },
     ])

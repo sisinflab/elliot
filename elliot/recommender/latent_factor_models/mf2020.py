@@ -23,14 +23,8 @@ class AbstractMF2020(NumpyRecommender):
     Args:
         factors: Number of latent factors
         lr: Learning rate
-        bias_regularization: Regularization coefficient for the bias
-        user_regularization: Regularization coefficient for user latent factors
-        positive_item_regularization: Regularization coefficient for positive item latent factors
-        negative_item_regularization: Regularization coefficient for negative item latent factors
-        update_negative_item_factors:
-        update_users:
-        update_items:
-        update_bias:
+        l_w: Regularization coefficient
+        neg_samples: Number of negatives sampled per positive
 
     To include the recommendation model, add it to the config file adopting the following pattern:
 
@@ -42,15 +36,16 @@ class AbstractMF2020(NumpyRecommender):
             save_recs: True
           epochs: 10
           factors: 10
-          learning_rate: 0.001
-          lambda_weights: 0.0025
+          lr: 0.001
+          l_w: 0.0025
+          neg_samples: 4
     """
 
     # Model hyperparameters
     factors: int = 10
-    learning_rate: float = 0.05
-    lambda_weights: float = 0.0
-    m: int = 0
+    lr: float = 0.05
+    l_w: float = 0.0
+    neg_samples: int = 0
 
     def __init__(
         self,
@@ -74,7 +69,7 @@ class AbstractMF2020(NumpyRecommender):
         # Sampler configuration
         self.sampler_config = {
             "name": "MFPointWisePosNegSampler",
-            "m": self.m
+            "m": self.neg_samples
         }
 
         # Init embedding weights
@@ -130,8 +125,8 @@ class MF2020(AbstractMF2020):
     def train_step(self, batch, *args):
         batch = [x.numpy() for x in batch]
         sum_of_loss = 0
-        lr = self.learning_rate
-        reg = self.lambda_weights
+        lr = self.lr
+        reg = self.l_w
         batch = np.column_stack(batch)
 
         for user, item, rating in batch:
@@ -176,8 +171,8 @@ class MF2020Batch(AbstractMF2020):
 
     def train_step(self, batch, *args):
         u_idx, i_idx, rating = tuple(x.numpy() for x in batch)
-        lr = self.learning_rate
-        reg = self.lambda_weights
+        lr = self.lr
+        reg = self.l_w
 
         gb_ = self._global_bias
         uf_ = self._user_factors[u_idx]

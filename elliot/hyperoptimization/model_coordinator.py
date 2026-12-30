@@ -6,7 +6,6 @@ Module description:
 
 from typing import Optional
 import numpy as np
-import logging as pylog
 import time
 from hyperopt import STATUS_OK
 from pydantic import BaseModel, TypeAdapter
@@ -39,9 +38,7 @@ class ModelCoordinator(object):
         :param params: a SimpleNamespace that contains the hyper-parameters of the model
         :param model_class: the class of the recommendation model
         """
-        self.logger = logging.get_logger(
-            self.__class__.__name__, pylog.CRITICAL if config.config_test else pylog.DEBUG
-        )
+        self.logger = logging.get_logger(self.__class__.__name__)
         self.train_val_data = train_val_data
         self.main_data = main_data
         self.config = config
@@ -126,20 +123,21 @@ class ModelCoordinator(object):
             if metric is not None and k in aggregated_results.get("val_results", {}):
                 payload["val_metric"] = aggregated_results["val_results"][k].get(metric)
 
-        if args is not None:
-            trend = self._aggregate_fold_trends(fold_trends, objective["meta"])
-            if trend:
-                payload["trend"] = trend
+        trend = self._aggregate_fold_trends(fold_trends, objective["meta"])
+        if trend:
+            payload["trend"] = trend
 
-            wandb_logger.log_hyperopt_trial(
-                config=self.config,
-                model_name=self.model_name,
-                test_fold_index=self.test_fold_index,
-                trial_index=self.model_config_index,
-                hyperparams=args,
-                objective=objective["meta"],
-                payload=payload,
-            )
+        # Every configuration gets its own run, a trial of a search as the single one of
+        # a model with fixed hyperparameters
+        wandb_logger.log_trial(
+            config=self.config,
+            model_name=self.model_name,
+            test_fold_index=self.test_fold_index,
+            trial_index=self.model_config_index,
+            hyperparams=args,
+            objective=objective["meta"],
+            payload=payload,
+        )
 
         return payload
 

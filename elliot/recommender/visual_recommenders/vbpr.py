@@ -12,7 +12,7 @@ from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.init import xavier_uniform_init
-from elliot.recommender.losses import BPRLoss, EmbLoss
+from elliot.recommender.losses import BPRLoss, EmbLoss, L2Loss
 from elliot.recommender.modules import ItemFeatures
 from elliot.utils.registry import model_registry
 
@@ -55,7 +55,7 @@ class VBPR(TorchRecommender):
           l_e: 0.002
     """
 
-    loaders = ["VisualAttribute"]
+    loaders = ["VisualAttributes"]
 
     # Model hyperparameters
     factors: int = 100
@@ -90,6 +90,7 @@ class VBPR(TorchRecommender):
         # Loss and optimizer
         self.bpr_loss = BPRLoss()
         self.reg_loss = EmbLoss()
+        self.l2_loss = L2Loss()
         self.optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
 
         # Sampler configuration
@@ -120,7 +121,7 @@ class VBPR(TorchRecommender):
             self.l_w * self.reg_loss(self.Gu(user), self.Gi(pos), self.Gi(neg), self.Tu(user)) +
             self.l_b * self.reg_loss(self.Bi(pos)) +
             self.l_b * self.reg_loss(self.Bi(neg)) / 10 +
-            self.l_e * 0.5 * (self.E.weight.pow(2).sum() + self.Bp.weight.pow(2).sum())
+            self.l_e * 0.5 * self.l2_loss(self.E.weight, self.Bp.weight)
         )
         loss = self.bpr_loss(xu_pos, xu_neg) + reg
 

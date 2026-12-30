@@ -47,3 +47,40 @@ params_hyperoptimization_fail = {
         {"meta": [{"save_pretrained": True}, {"load_pretrained": "weights.pth"}]}
     )
 }
+
+
+# Trainer
+
+params_trainer_fail = {
+    # The first validation epoch after the last epoch
+    "late_validation": generate_param_combinations(
+        [("epochs", "meta")],
+        {
+            "epochs": [1],
+            "meta": [{"validation_rate": 2}]
+        }
+    ),
+    # Pretrained weights of a model without pretraining
+    "pretrained_without_pretraining": generate_param_combinations(
+        ["meta"],
+        {"meta": [{"save_pretrained": True}, {"load_pretrained": "weights.pth"}]}
+    )
+}
+
+
+# Early stopping
+
+params_early_stopping_fail = {
+    "invalid": generate_param_combinations(
+        [("monitor", "patience", "mode", "min_delta", "rel_delta", "baseline", "verbose")],
+        {
+            "monitor": ["loss", -3],
+            "patience": [3, "invalid"],
+            "mode": ["min", "invalid", [3]],
+            "min_delta": [0.01, -3, "invalid"],
+            "rel_delta": [0.05, -3, [3]],
+            "baseline": [0.04, -3, "invalid"],
+            "verbose": [True, "invalid"]
+        }
+    )
+}

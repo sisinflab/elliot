@@ -25,7 +25,7 @@ class NonNegMF(NumpyRecommender):
     Args:
         factors: Number of latent factors
         lr: Learning rate
-        reg: Regularization coefficient
+        l_w: Regularization coefficient
 
     To include the recommendation model, add it to the config file adopting the following pattern:
 
@@ -38,14 +38,14 @@ class NonNegMF(NumpyRecommender):
           epochs: 10
           batch_size: 512
           factors: 10
-          learning_rate: 0.001
-          lambda_weights: 0.1
+          lr: 0.001
+          l_w: 0.1
     """
 
     # Model hyperparameters
     factors: int = 10
-    learning_rate: float = 0.001
-    lambda_weights: float = 0.1
+    lr: float = 0.001
+    l_w: float = 0.1
 
     def __init__(
         self,
@@ -107,13 +107,13 @@ class NonNegMF(NumpyRecommender):
 
             # update user bias
             for e in err:
-                self._user_bias[u] += self.learning_rate * (
-                    e - self.lambda_weights * self._user_bias[u]
+                self._user_bias[u] += self.lr * (
+                    e - self.l_w * self._user_bias[u]
                 )
 
             # update items biases
-            self._item_bias[items] += self.learning_rate * (
-                err - self.lambda_weights * self._item_bias[items]
+            self._item_bias[items] += self.lr * (
+                err - self.l_w * self._item_bias[items]
             )
 
             # compute numerators and denominators
@@ -125,14 +125,14 @@ class NonNegMF(NumpyRecommender):
         # Update user factors
         n_ratings = np.array([len(v) for v in self._i_train.values()])
         self._user_factors *= user_num / (
-            user_denom + n_ratings[:, None] * self.lambda_weights * self._user_factors
+            user_denom + n_ratings[:, None] * self.l_w * self._user_factors
         )
 
         # Update item factors
         I_train_T = self._interactions.sparse.tocsc()
         n_ratings_item = np.diff(I_train_T.indptr)
         self._item_factors *= item_num / (
-            item_denom + n_ratings_item[:, None] * self.lambda_weights * self._item_factors
+            item_denom + n_ratings_item[:, None] * self.l_w * self._item_factors
         )
 
         return 0

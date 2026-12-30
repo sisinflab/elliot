@@ -136,7 +136,7 @@ def raw_feature_map_to_embedding_payload(feature_map: Dict[Any, List[Any]], item
     """Build a categorical multi-hot `EmbeddingPayload` from a raw `dict[id -> list[feature
     id]]` whose feature ids are not yet a contiguous `0..n` column index (this function
     assigns that index itself) - the shape produced by `ItemAttributes`, `ChainedKG`
-    and `KGFlexLoader` alike, whichever raw KG/attribute format each reads.
+    and `KGPathFeatures` alike, whichever raw KG/attribute format each reads.
 
     Args:
         feature_map (Dict[Any, List[Any]]): Mapping from an id to its list of (not

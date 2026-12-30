@@ -12,6 +12,7 @@ from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.init import xavier_normal_init
+from elliot.recommender.losses import L2Loss, MultinomialLoss
 from elliot.utils.registry import model_registry
 
 
@@ -71,9 +72,9 @@ class MultiDAE(TorchRecommender):
     Args:
         intermediate_dim: Number of intermediate dimension
         latent_dim: Number of latent factors
-        reg_lambda: Regularization coefficient
+        l_w: Regularization coefficient
         lr: Learning rate
-        dropout_pkeep: Dropout probability to keep (1 means no dropout)
+        dropout: Dropout rate of the input
 
     To include the recommendation model, add it to the config file adopting the following pattern:
 
@@ -87,17 +88,17 @@ class MultiDAE(TorchRecommender):
           batch_size: 512
           intermediate_dim: 600
           latent_dim: 200
-          reg_lambda: 0.01
+          l_w: 0.01
           lr: 0.001
-          dropout_pkeep: 1
+          dropout: 0.0
     """
 
     # Model hyperparameters
     intermediate_dim: int = 600
     latent_dim: int = 200
-    reg_lambda: float = 0.01
+    l_w: float = 0.01
     lr: float = 0.001
-    dropout_pkeep: float = 1.0
+    dropout: float = 0.0
 
     def __init__(
         self,
@@ -109,16 +110,17 @@ class MultiDAE(TorchRecommender):
     ):
         super().__init__(params, seed, interactions, *args, **kwargs)
 
-        dropout_rate = max(0.0, 1.0 - self.dropout_pkeep)
-
         self._train_matrix = self._interactions.sparse
         self._autoencoder = DenoisingAutoEncoder(
             original_dim=self._num_items,
             intermediate_dim=self.intermediate_dim,
             latent_dim=self.latent_dim,
-            dropout_rate=dropout_rate,
+            dropout_rate=self.dropout,
         )
 
+        # Losses and optimizer
+        self.loss = MultinomialLoss()
+        self.reg_loss = L2Loss()
         self.optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
 
         self.sampler_config = {
@@ -132,10 +134,7 @@ class MultiDAE(TorchRecommender):
     def train_step(self, batch, *args):
         batch = batch.to(self._device)
         logits = self._autoencoder(batch)
-        log_softmax_var = F.log_softmax(logits, dim=1)
-
-        neg_ll = -torch.mean(torch.sum(log_softmax_var * batch, dim=1))
-        loss = neg_ll + self.reg_lambda * self._l2_penalty()
+        loss = self.loss(logits, batch) + self.l_w * self._l2_penalty()
         return loss
 
     def predict(self, user_indices, item_indices=None, **kwargs):
@@ -150,8 +149,5 @@ class MultiDAE(TorchRecommender):
         return predictions
 
     def _l2_penalty(self):
-        reg = torch.tensor(0.0, device=self._device)
-        for module in self.modules():
-            if isinstance(module, nn.Linear):
-                reg = reg + module.weight.pow(2).sum()
-        return reg
+        """The L2 regularization of the weights of every linear layer."""
+        return self.reg_loss(*(module.weight for module in self.modules() if isinstance(module, nn.Linear)))

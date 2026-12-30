@@ -34,7 +34,7 @@ class NAIS(TorchRecommender):
         l_b: Bias regularization coefficient
         alpha: Exponent of the normalization by the number of items of the user, in [0, 1]
         beta: Smoothing exponent of the attention softmax
-        neg_ratio: Number of negative items sampled per positive one
+        neg_samples: Number of negative items sampled per positive one
         batch_eval_items: Number of items scored at a time, per user, in evaluation
 
     To include the recommendation model, add it to the config file adopting the following pattern:
@@ -54,7 +54,7 @@ class NAIS(TorchRecommender):
           l_b: 0.001
           alpha: 0.5
           beta: 0.5
-          neg_ratio: 1
+          neg_samples: 1
     """
 
     # Model hyperparameters
@@ -66,7 +66,7 @@ class NAIS(TorchRecommender):
     l_b: float = 0.001
     alpha: float = 0.5
     beta: float = 0.5
-    neg_ratio: int = 1
+    neg_samples: int = 1
     batch_eval_items: int = 16
 
     def __init__(
@@ -110,7 +110,7 @@ class NAIS(TorchRecommender):
         # Sampler configuration
         self.sampler_config = {
             "name": "PointWisePosNegRatioRatingsSampler",
-            "neg_ratio": self.neg_ratio,
+            "neg_ratio": self.neg_samples,
             "implicit": True
         }
 

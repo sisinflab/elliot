@@ -1,0 +1,45 @@
+# Knowledge-aware models (elliot/recommender/knowledge_aware): KGIN, CKE.
+# Run: python start_experiments.py --config sample_knowledge_aware
+experiment:
+  dataset: last-fm
+  data_config:
+    strategy: fixed
+    data_folder: ../data/{0}
+    sequential: True
+    reader:
+      header: False
+      ext: .txt
+      sep: " "
+    side_information:
+      - dataloader: KGTriples
+        kg_train: ../data/{0}/kg_final.txt
+        reciprocal: True  # Also add the inverse of every relation
+  top_k: 20
+  evaluation:
+    cutoffs: [20]
+    simple_metrics: [nDCG, Recall, Precision]
+    protocol:
+      target: all  # all | first | last | random | successive: all but `all` need a temporal splitting
+      mask_seen: True  # Exclude the items seen in training from the rankings
+      # negative_sampling:  # Rank the test items among sampled negatives, not among every item
+      #   strategy: random  # random | fixed (negatives read from read_folder)
+      #   num_negatives: 99
+  models:
+    KGIN:
+      meta:
+        validation_rate: 5
+      epochs: 20
+      batch_size: 8192
+      eval_batch_size: 4096
+      factors: 64
+      n_layers: 3
+      lr: 0.005
+    CKE:
+      meta:
+        validation_rate: 5
+      epochs: 20
+      batch_size: 1024
+      eval_batch_size: 4096
+      factors: 64
+      kg_factors: 64
+      lr: 0.001

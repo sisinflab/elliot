@@ -19,7 +19,7 @@ from elliot.utils.registry import model_registry
 @model_registry.register()
 class EASER(TraditionalRecommender):
     # Model hyperparameters
-    l2_norm: float = 1000
+    l_w: float = 1000
 
     def __init__(
         self,
@@ -43,7 +43,7 @@ class EASER(TraditionalRecommender):
         S = safe_sparse_dot(self._train.T, self._train, dense_output=True)
 
         diagonal_indices = np.diag_indices(S.shape[0])
-        S[diagonal_indices] += self.l2_norm
+        S[diagonal_indices] += self.l_w
 
         t.set_description("Computing")
 

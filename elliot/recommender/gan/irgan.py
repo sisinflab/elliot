@@ -13,7 +13,7 @@ from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.base_recommender import GANMixin, TorchRecommender
 from elliot.recommender.init import xavier_uniform_init
-from elliot.recommender.losses import EmbLoss
+from elliot.recommender.losses import BPRLoss, EmbLoss
 from elliot.utils.registry import model_registry
 
 
@@ -142,6 +142,7 @@ class IRGAN(GANMixin, TorchRecommender):
         # Loss and optimizers: plain SGD, as the authors' code (the generator's
         # learning rate is set by each of its steps, pretraining or adversarial)
         self.loss = nn.BCEWithLogitsLoss()
+        self.bpr_loss = BPRLoss()
         self.reg_loss = EmbLoss()
         self.optimizer = {
             "generator": torch.optim.SGD(self.generator.parameters(), lr=self.g_lr),
@@ -205,13 +206,14 @@ class IRGAN(GANMixin, TorchRecommender):
             scores = self.forward(self.generator, user, unrated)
             negative = unrated.gather(1, scores.argmax(dim=1, keepdim=True)).squeeze(1)
 
-        difference = self.forward(self.generator, user, item) - self.forward(self.generator, user, negative)
+        pos_score = self.forward(self.generator, user, item)
+        neg_score = self.forward(self.generator, user, negative)
         reg = (
             self.l_w * self.reg_loss(self.generator["Gu"](user), self.generator["Gi"](item),
                                      self.generator["Gi"](negative)) +
             self.l_b * self.reg_loss(self.generator["Bi"](item), self.generator["Bi"](negative))
         )
-        return nn.functional.softplus(-difference).mean() + reg
+        return self.bpr_loss(pos_score, neg_score) + reg
 
     def discriminator_step(self, batch, *args) -> Tensor:
         """The pointwise loss of the discriminator on the batch's pairs, each against

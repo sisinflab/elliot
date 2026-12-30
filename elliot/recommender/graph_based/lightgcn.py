@@ -3,14 +3,14 @@ from torch import nn
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GraphBasedMixin, TorchRecommender
+from elliot.recommender.base_recommender import GraphMixin, TorchRecommender
 from elliot.recommender.init import xavier_normal_init
 from elliot.recommender.losses import BPRLoss, EmbLoss
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class LightGCN(GraphBasedMixin, TorchRecommender):
+class LightGCN(GraphMixin, TorchRecommender):
     """
     LightGCN: Simplifying and Powering Graph Convolution Network for Recommendation
 
@@ -32,19 +32,19 @@ class LightGCN(GraphBasedMixin, TorchRecommender):
         LightGCN:
           meta:
             save_recs: True
-          learning_rate: 0.0005
+          lr: 0.0005
           epochs: 50
           batch_size: 512
           factors: 64
-          lambda_weights: 0.1
+          l_w: 0.1
           n_layers: 2
     """
 
     # Model hyperparameters
     factors: int = 10
     n_layers: int = 1
-    learning_rate: float = 0.0005
-    lambda_weights: float = 0.01
+    lr: float = 0.0005
+    l_w: float = 0.01
 
     def __init__(
         self,
@@ -69,7 +69,7 @@ class LightGCN(GraphBasedMixin, TorchRecommender):
         # Loss and optimizer
         self.bpr_loss = BPRLoss()
         self.reg_loss = EmbLoss()
-        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.learning_rate)
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
 
         # Sampler configuration
         self.sampler_config = {
@@ -121,7 +121,7 @@ class LightGCN(GraphBasedMixin, TorchRecommender):
         xu_neg = torch.mul(u_embeddings, neg_embeddings).sum(dim=1)
 
         main_loss = self.bpr_loss(xu_pos, xu_neg)
-        reg_loss = self.lambda_weights * self.reg_loss(
+        reg_loss = self.l_w * self.reg_loss(
             self.Gu.weight[user], self.Gi.weight[pos], self.Gi.weight[neg]
         )
 

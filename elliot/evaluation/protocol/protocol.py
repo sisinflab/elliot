@@ -1,5 +1,4 @@
 from typing import Dict, List, Optional, Set
-import logging as pylog
 from torch.utils.data import Dataset, DataLoader
 
 from elliot.dataset import DataSet
@@ -186,9 +185,7 @@ def prepare_protocols(
         main_data (List[DataSet]): Per-test-fold `DataSet`s, as returned by
             `DataSetLoader.build()`.
     """
-    logger = logging.get_logger(
-        "EvalProtocol", pylog.CRITICAL if config.config_test else pylog.DEBUG
-    )
+    logger = logging.get_logger("EvalProtocol")
     logger.info("Preparing evaluation protocols")
 
     prepared: Set[int] = set()

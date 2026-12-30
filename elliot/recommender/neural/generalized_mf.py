@@ -22,7 +22,7 @@ class GeneralizedMF(TorchRecommender):
     `paper <https://arxiv.org/abs/1708.05031>`_.
 
     Args:
-        mf_factors: Number of latent factors
+        factors: Number of latent factors
         lr: Learning rate
         is_edge_weight_train: Whether to train the edge-weight vector and use sigmoid + BCE
 
@@ -36,13 +36,13 @@ class GeneralizedMF(TorchRecommender):
             save_recs: True
           epochs: 10
           batch_size: 512
-          mf_factors: 10
+          factors: 10
           lr: 0.001
           is_edge_weight_train: True
     """
 
     # Model hyperparameters
-    mf_factors: int = 10
+    factors: int = 10
     lr: float = 0.001
     is_edge_weight_train: bool = True
 
@@ -56,14 +56,14 @@ class GeneralizedMF(TorchRecommender):
     ):
         super().__init__(params, seed, interactions, *args, **kwargs)
 
-        self.user_mf_embedding = nn.Embedding(self._num_users, self.mf_factors, dtype=torch.float32)
-        self.item_mf_embedding = nn.Embedding(self._num_items, self.mf_factors, dtype=torch.float32)
+        self.user_mf_embedding = nn.Embedding(self._num_users, self.factors, dtype=torch.float32)
+        self.item_mf_embedding = nn.Embedding(self._num_items, self.factors, dtype=torch.float32)
 
         if self.is_edge_weight_train:
-            self.edge_weight = nn.Parameter(torch.empty(self.mf_factors, 1, dtype=torch.float32))
+            self.edge_weight = nn.Parameter(torch.empty(self.factors, 1, dtype=torch.float32))
             self.loss = nn.BCELoss()
         else:
-            self.register_buffer("edge_weight", torch.ones(self.mf_factors, 1, dtype=torch.float32))
+            self.register_buffer("edge_weight", torch.ones(self.factors, 1, dtype=torch.float32))
             self.loss = nn.MSELoss()
 
         self.optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)

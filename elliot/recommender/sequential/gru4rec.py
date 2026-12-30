@@ -17,11 +17,11 @@ class GRU4Rec(SequentialRecommender):
     For further details, please refer to the `paper <https://arxiv.org/abs/1511.06939>`_
 
     Args:
-        embedding_size: Dimension of the item embeddings
+        factors: Dimension of the item embeddings
         hidden_size: Dimension of the GRU hidden state
-        num_layers: Number of stacked GRU layers
-        dropout_prob: Dropout applied to the input embeddings
-        reg_weight: L2 regularization weight over the embeddings used in a batch
+        n_layers: Number of stacked GRU layers
+        dropout: Dropout applied to the input embeddings
+        l_w: L2 regularization weight over the embeddings used in a batch
         weight_decay: Weight decay passed to the Adam optimizer
         neg_samples: Number of negative items sampled per positive (0 disables
             negative sampling and switches to a full-catalog cross-entropy loss)
@@ -36,26 +36,26 @@ class GRU4Rec(SequentialRecommender):
         GRU4Rec:
           meta:
             save_recs: True
-          learning_rate: 0.001
+          lr: 0.001
           epochs: 50
           batch_size: 256
-          embedding_size: 64
+          factors: 64
           hidden_size: 64
-          num_layers: 1
-          dropout_prob: 0.2
+          n_layers: 1
+          dropout: 0.2
           neg_samples: 1
           max_seq_len: 10
           target_len: 1
     """
 
     # Model hyperparameters
-    embedding_size: int = 64
+    factors: int = 64
     hidden_size: int = 64
-    num_layers: int = 1
-    dropout_prob: float = 0.2
-    reg_weight: float = 0.0
+    n_layers: int = 1
+    dropout: float = 0.2
+    l_w: float = 0.0
     weight_decay: float = 0.0
-    learning_rate: float = 0.001
+    lr: float = 0.001
     neg_samples: int = 1
     max_seq_len: int = 20
     target_len: int = 1
@@ -74,22 +74,22 @@ class GRU4Rec(SequentialRecommender):
         # Embeddings
         # Item ids [0, n_items) are real items; n_items is the padding token
         self.item_embedding = nn.Embedding(
-            self._num_items + 1, self.embedding_size, padding_idx=self._num_items
+            self._num_items + 1, self.factors, padding_idx=self._num_items
         )
-        self.emb_dropout = nn.Dropout(self.dropout_prob)
+        self.emb_dropout = nn.Dropout(self.dropout)
 
         # Recurrent encoder
         # No bias term, as in the original implementation
         self.gru_layers = nn.GRU(
-            input_size=self.embedding_size,
+            input_size=self.factors,
             hidden_size=self.hidden_size,
-            num_layers=self.num_layers,
+            num_layers=self.n_layers,
             bias=False,
             batch_first=True,
         )
         # Projects the GRU hidden state back to the item embedding space, so
         # the sequence output can be scored against item embeddings directly
-        self.dense = nn.Linear(self.hidden_size, self.embedding_size)
+        self.dense = nn.Linear(self.hidden_size, self.factors)
 
         # Losses
         self.ce_loss = nn.CrossEntropyLoss()
@@ -98,7 +98,7 @@ class GRU4Rec(SequentialRecommender):
 
         # Optimizer
         self.optimizer = torch.optim.Adam(
-            self.parameters(), lr=self.learning_rate, weight_decay=self.weight_decay
+            self.parameters(), lr=self.lr, weight_decay=self.weight_decay
         )
 
         # Sampler configuration
@@ -124,7 +124,7 @@ class GRU4Rec(SequentialRecommender):
 
         Returns:
             Tensor: The representation of the position right after the last real
-                item of each sequence, shape `(batch, embedding_size)`.
+                item of each sequence, shape `(batch, factors)`.
         """
         item_seq_emb = self.emb_dropout(self.item_embedding(item_seq))
         gru_output, _ = self.gru_layers(item_seq_emb)
@@ -157,7 +157,7 @@ class GRU4Rec(SequentialRecommender):
             pos_score = torch.sum(seq_output.unsqueeze(1) * pos_items_emb, dim=-1)
             neg_score = torch.sum(seq_output.unsqueeze(1).unsqueeze(1) * neg_items_emb, dim=-1)
             main_loss = self.bpr_loss(pos_score, neg_score)
-            reg_loss = self.reg_weight * self.reg_loss(
+            reg_loss = self.l_w * self.reg_loss(
                 self.item_embedding(item_seq), pos_items_emb, neg_items_emb
             )
         else:
@@ -168,7 +168,7 @@ class GRU4Rec(SequentialRecommender):
             # context embedding, so it's the same logits scored against each
             logits = logits.unsqueeze(1).expand(-1, self.target_len, -1).reshape(-1, logits.size(-1))
             main_loss = self.ce_loss(logits, pos_item.reshape(-1))
-            reg_loss = self.reg_weight * self.reg_loss(
+            reg_loss = self.l_w * self.reg_loss(
                 self.item_embedding(item_seq), pos_items_emb
             )
 

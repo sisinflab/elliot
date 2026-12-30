@@ -1,0 +1,32 @@
+# Content-based models (elliot/recommender/content_based): VSM.
+# VSM reads the item attributes from the ItemAttributes loader: a tab-separated file,
+# one item per line followed by its attribute ids.
+# Run: python start_experiments.py --config sample_content_based
+experiment:
+  dataset: movielens_1m
+  data_config:
+    strategy: dataset
+    dataset_path: ../data/{0}/dataset.tsv
+    side_information:
+      - dataloader: ItemAttributes
+        attribute_file: ../data/{0}/map.tsv
+  splitting:
+    test_splitting:
+      strategy: random_subsampling
+      test_ratio: 0.2
+  top_k: 10
+  evaluation:
+    cutoffs: [10]
+    simple_metrics: [nDCG, HR, Precision, Recall]
+    protocol:
+      target: all  # all | first | last | random | successive: all but `all` need a temporal splitting
+      mask_seen: True  # Exclude the items seen in training from the rankings
+      # negative_sampling:  # Rank the test items among sampled negatives, not among every item
+      #   strategy: random  # random | fixed (negatives read from read_folder)
+      #   num_negatives: 99
+  models:
+    VSM:
+      meta:
+        save_recs: False
+      similarity: cosine
+      weighting: [tfidf, bm25]

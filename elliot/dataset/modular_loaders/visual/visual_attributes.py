@@ -19,7 +19,7 @@ from elliot.utils.registry import side_info_registry
         "visual_feat_map_features": EntityAxis.ITEM,
     }
 )
-class VisualAttribute(AbstractLoader):
+class VisualAttributes(AbstractLoader):
     """One or more precomputed dense feature vectors per item - raw, PCA-reduced,
     and/or feature-map - each a `.npy` matrix with one row per item, named by the ids
     file beside it (see `elliot.utils.npy_ids_path`: `<matrix>_ids.tsv`, line `k`

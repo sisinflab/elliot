@@ -23,7 +23,7 @@ def _legacy_results(recommendations, test_data, cutoff, threshold):
         metric = metric_registry.get(
             name=metric_name,
             recommendations=recommendations,
-            config=SimpleNamespace(config_test=True),
+            config=SimpleNamespace(),
             params=SimpleNamespace(),
             eval_objects=eval_objects,
         )

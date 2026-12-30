@@ -11,7 +11,7 @@ from torch import nn
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GraphBasedMixin, TorchRecommender
+from elliot.recommender.base_recommender import GraphMixin, TorchRecommender
 from elliot.recommender.init import xavier_normal_init
 from elliot.recommender.layers import SparseDropout, NGCFLayer
 from elliot.recommender.losses import BPRLoss, EmbLoss
@@ -19,7 +19,7 @@ from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class NGCF(GraphBasedMixin, TorchRecommender):
+class NGCF(GraphMixin, TorchRecommender):
     """
     Neural Graph Collaborative Filtering
 
@@ -30,10 +30,11 @@ class NGCF(GraphBasedMixin, TorchRecommender):
         epochs: Number of epochs
         factors: Number of latent factors
         batch_size: Batch size
+        n_layers: Number of embedding propagation layers
         l_w: Regularization coefficient
-        weight_size: Tuple with number of units for each embedding propagation layer
-        node_dropout: Tuple with dropout rate for each node
-        message_dropout: Tuple with dropout rate for each embedding propagation layer
+        node_dropout: Node dropout rate (0 disables it)
+        mess_dropout: Message dropout rate of every embedding propagation layer
+        normalize: Whether to normalize the adjacency matrix
 
     To include the recommendation model, add it to the config file adopting the following pattern:
 
@@ -43,15 +44,14 @@ class NGCF(GraphBasedMixin, TorchRecommender):
         NGCF:
           meta:
             save_recs: True
-          learning_rate: 0.0005
+          lr: 0.0005
           epochs: 50
           batch_size: 512
           factors: 64
           n_layers: 1
-          lambda_weights: 0.01
-          weight_size: (64,)
+          l_w: 0.01
           node_dropout: 0.0
-          message_dropout: 0.5
+          mess_dropout: 0.5
     """
 
     # Model hyperparameters
@@ -59,10 +59,10 @@ class NGCF(GraphBasedMixin, TorchRecommender):
     n_layers: int = 1
     # weight_size: int = 64
     node_dropout: float = 0.0
-    message_dropout: float = 0.5
+    mess_dropout: float = 0.5
     normalize: bool = True
-    learning_rate: float = 0.0005
-    lambda_weights: float = 0.01
+    lr: float = 0.0005
+    l_w: float = 0.01
 
     def __init__(
         self,
@@ -93,7 +93,7 @@ class NGCF(GraphBasedMixin, TorchRecommender):
             in_f = self.weight_size_list[i]
             out_f = self.weight_size_list[i + 1]
             propagation_network_list.append(
-                (NGCFLayer(in_f, out_f, self.message_dropout), "x, edge_index -> x")
+                (NGCFLayer(in_f, out_f, self.mess_dropout), "x, edge_index -> x")
             )
         self.propagation_network = torch_geometric.nn.Sequential(
             "x, edge_index", propagation_network_list
@@ -102,7 +102,7 @@ class NGCF(GraphBasedMixin, TorchRecommender):
         # Loss and optimizer
         self.bpr_loss = BPRLoss()
         self.reg_loss = EmbLoss()
-        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.learning_rate)
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
 
         # Sampler configuration
         self.sampler_config = {
@@ -159,7 +159,7 @@ class NGCF(GraphBasedMixin, TorchRecommender):
         xu_neg = torch.mul(u_embeddings, neg_embeddings).sum(dim=1)
 
         main_loss = self.bpr_loss(xu_pos, xu_neg)
-        reg_loss = self.lambda_weights * self.reg_loss(
+        reg_loss = self.l_w * self.reg_loss(
             self.Gu.weight[user], self.Gi.weight[pos], self.Gi.weight[neg]
         )
 

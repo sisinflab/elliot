@@ -1,0 +1,56 @@
+# Autoencoders (elliot/recommender/autoencoders): EASER, MultiDAE, MultiVAE.
+# MultiVAE shows a hyperparameter search (TPE over 5 trials, selected on nDCG@10).
+# Run: python start_experiments.py --config sample_autoencoders
+experiment:
+  dataset: movielens_1m
+  data_config:
+    strategy: dataset
+    dataset_path: ../data/{0}/dataset.tsv
+  splitting:
+    test_splitting:
+      strategy: random_subsampling
+      test_ratio: 0.2
+    validation_splitting:
+      strategy: random_subsampling
+      test_ratio: 0.1
+  top_k: 10
+  evaluation:
+    cutoffs: [10]
+    simple_metrics: [nDCG, HR, Precision, Recall]
+    protocol:
+      target: all  # all | first | last | random | successive: all but `all` need a temporal splitting
+      mask_seen: True  # Exclude the items seen in training from the rankings
+      # negative_sampling:  # Rank the test items among sampled negatives, not among every item
+      #   strategy: random  # random | fixed (negatives read from read_folder)
+      #   num_negatives: 99
+  models:
+    EASER:
+      meta:
+        save_recs: False
+      l_w: 1000
+    MultiDAE:
+      meta:
+        validation_rate: 5
+      epochs: 50
+      batch_size: 512
+      intermediate_dim: 600
+      latent_dim: 200
+      dropout: 0.5
+      l_w: 0.01
+      lr: 0.001
+    MultiVAE:
+      meta:
+        hyper_opt_alg: tpe
+        hyper_max_evals: 5
+        validation_metric: nDCG@10
+        validation_rate: 5
+      epochs: 50
+      batch_size: [256, 512]
+      intermediate_dim: 600
+      latent_dim: 200
+      dropout: 0.5
+      l_w: [loguniform, -9, -2]
+      lr: [loguniform, -9, -5]
+      early_stopping:
+        monitor: nDCG@10
+        patience: 3
