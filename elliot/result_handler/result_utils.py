@@ -24,6 +24,16 @@ def _aggregate(fold_results, key, reducer):
     return agg
 
 
+def _aggregate_variants(fold_results, key, reducer):
+    """Aggregate, variant by variant, results of variants (`{label: {k: {metric:
+    value}}}`) under `key` over folds."""
+    sample = fold_results[0].get(key, {})
+    return {
+        label: _aggregate([{key: fold[key][label]} for fold in fold_results], key, reducer)
+        for label in sample
+    }
+
+
 def aggregate_val_folds_results(fold_results):
     if not fold_results:
         return {}
@@ -37,6 +47,9 @@ def aggregate_val_folds_results(fold_results):
         "val_statistical_results": last["val_statistical_results"],
         "time": [r["time"] for r in fold_results]
     }
+
+    if "val_variant_results" in first:
+        result["val_variant_results"] = _aggregate_variants(fold_results, "val_variant_results", np.average)
 
     return result
 

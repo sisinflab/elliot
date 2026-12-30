@@ -11,7 +11,7 @@ from torch import nn
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GraphBasedRecommender
+from elliot.recommender.base_recommender import GraphBasedMixin, TorchRecommender
 from elliot.recommender.init import xavier_normal_init
 from elliot.recommender.layers import SparseDropout, NGCFLayer
 from elliot.recommender.losses import BPRLoss, EmbLoss
@@ -19,7 +19,7 @@ from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class NGCF(GraphBasedRecommender):
+class NGCF(GraphBasedMixin, TorchRecommender):
     """
     Neural Graph Collaborative Filtering
 

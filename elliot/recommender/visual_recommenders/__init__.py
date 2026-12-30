@@ -4,7 +4,7 @@ Module description:
 """
 
 
-from .VBPR import VBPR
+from .vbpr import VBPR
 from .DeepStyle import DeepStyle
 from .ACF import ACF
 from .DVBPR import DVBPR

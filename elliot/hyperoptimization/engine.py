@@ -17,7 +17,7 @@ from hyperopt.base import JOB_STATE_DONE
 from hyperopt.exceptions import AllTrialsFailed
 from hyperopt.pyll import rec_eval
 
-from elliot.hyperoptimization import patch_hyperopt, to_native
+from elliot.hyperoptimization import hyperopt_rstate, patch_hyperopt, to_native
 from elliot.namespace import RecommenderConfig
 from elliot.recommender import AbstractRecommender
 from elliot.utils.enums import OptimizationAlgorithm, SearchSpace
@@ -90,7 +90,7 @@ class HyperOptEngine:
                 space=space,
                 algo=algo,
                 trials=trials,
-                rstate=self._rstate,
+                rstate=hyperopt_rstate(self._rstate),
                 max_evals=max_evals,
                 show_progressbar=self._show_progressbar,
             )

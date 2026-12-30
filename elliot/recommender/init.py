@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 from torch import nn
-from torch.nn.init import xavier_normal_, xavier_uniform_, zeros_, normal_
+from torch.nn.init import xavier_normal_, xavier_uniform_, zeros_, normal_, uniform_
 
 
 def _zero_padding_row(module: nn.Embedding):
@@ -34,6 +34,20 @@ def normal_init(module, mean=0.0, std=0.1):
         normal_(module.data, mean=mean, std=std)
     elif isinstance(module, np.ndarray):
         module[:] = np.random.normal(loc=mean, scale=std, size=module.shape)
+
+
+def uniform_init(module, low=0.0, high=1.0):
+    if isinstance(module, nn.Embedding):
+        uniform_(module.weight.data, a=low, b=high)
+        _zero_padding_row(module)
+    elif isinstance(module, (nn.Linear, nn.Conv1d, nn.Conv2d)):
+        uniform_(module.weight.data, a=low, b=high)
+        if module.bias is not None:
+            zeros_(module.bias.data)
+    elif isinstance(module, nn.Parameter):
+        uniform_(module.data, a=low, b=high)
+    elif isinstance(module, np.ndarray):
+        module[:] = np.random.uniform(low=low, high=high, size=module.shape)
 
 
 def xavier_normal_init(module):

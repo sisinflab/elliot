@@ -1,7 +1,7 @@
 from typing import List, Tuple, Dict, Optional
 import logging as pylog
 
-from elliot.namespace import EarlyStoppingConfig, split_metric
+from elliot.namespace import EarlyStoppingConfig, split_metric, MINIMIZED_METRICS
 from elliot.utils import logging
 
 
@@ -53,14 +53,15 @@ class EarlyStopping:
             monitor = early_stopping_config.monitor
             self.mode = early_stopping_config.mode
 
-            # Automatically set mode to 'min' or 'max' based on the selected metric
-            if self.mode in (None, "auto"):
-                self.mode = "min" if monitor == "loss" else "max"
-
             if monitor == "loss":
                 self.metric, self.metric_k = "", None
             else:
                 self.metric, self.metric_k = split_metric(monitor)
+
+            # Automatically set mode to 'min' or 'max' based on the selected metric
+            if self.mode in (None, "auto"):
+                minimized = monitor == "loss" or self.metric.upper() in MINIMIZED_METRICS
+                self.mode = "min" if minimized else "max"
 
             # Other parameters
             self.patience = early_stopping_config.patience

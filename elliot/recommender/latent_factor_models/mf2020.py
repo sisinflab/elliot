@@ -9,12 +9,12 @@ import torch
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import BaseRecommender
+from elliot.recommender.base_recommender import NumpyRecommender
 from elliot.recommender.init import normal_init
 from elliot.utils.registry import model_registry
 
 
-class AbstractMF2020(BaseRecommender):
+class AbstractMF2020(NumpyRecommender):
     """
     Matrix Factorization (implementation from "Neural Collaborative Filtering vs. Matrix Factorization Revisited")
 
@@ -82,7 +82,7 @@ class AbstractMF2020(BaseRecommender):
         self.bias = [self._user_bias, self._item_bias]
         self.apply(normal_init)
 
-        self.params_to_save = ['_global_bias', '_user_bias', '_item_bias', '_user_factor', '_item_factor']
+        self.params_to_save = ['_global_bias', '_user_bias', '_item_bias', '_user_factors', '_item_factors']
 
     def predict(self, user_indices, item_indices=None, **kwargs):
         user_indices = user_indices.numpy()

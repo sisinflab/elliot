@@ -1,7 +1,7 @@
 import pytest
+import numpy as np
 
 from elliot.dataset import DataSetLoader
-from elliot.dataset.modular_loaders.materialize import embedding_to_dense, text_to_padded_ids
 from elliot.namespace import build_namespace
 from elliot.utils.enums import Materialization
 from elliot.utils.folder import path_joiner
@@ -58,7 +58,7 @@ class TestItemAttributes:
         payload = payloads["item_features"]
         assert payload.shape[0] == fold.train_set.dims[1]
         assert len(payload.col_ids) > 0
-        assert embedding_to_dense(payload).sum() > 0
+        assert payload.to_dense().sum() > 0
 
     def test_load_narrows_items_to_attribute_file_coverage(self):
         config = {
@@ -78,7 +78,7 @@ class TestItemAttributes:
 
         attributes = get_loader(config).side_information["ItemAttributes"]
         payload = attributes.load()["item_features"]
-        dense = embedding_to_dense(payload)
+        dense = payload.to_dense()
 
         # Names work as features as they are: "\r" stripped, empty tokens and
         # duplicates dropped, one column per distinct token
@@ -128,7 +128,7 @@ class TestPairwiseLoaders:
         
         loader = get_loader(config)
         payload = loader.side_information[name].load()[key_name]
-        dense = embedding_to_dense(payload)
+        dense = payload.to_dense()
 
         a, b, c = ("1", "2", "3")
         assert dense[payload.id_map[a], payload.id_map[b]] == pytest.approx(0.75)
@@ -162,25 +162,6 @@ class TestChainedKG:
         # caching contract itself is covered end-to-end in
         # `TestFoldSideInfoPrivateView`.
         assert fold.side_info.get("ChainedKG") is payloads
-
-
-class TestKAHFMLoader:
-    data_path = path_joiner(data_folder, "kahfm")
-
-    def test_load_derives_features_from_raw_triples(self):
-        config = {
-            "dataloader": "KAHFMLoader",
-            "mapping": path_joiner(self.data_path, "mapping.tsv"),
-            "kg_train": path_joiner(self.data_path, "train.tsv"),
-            "additive": True,
-            "threshold": 1.0,
-        }
-
-        payloads, fold, _ = load_data(config)
-
-        payload = payloads["item_features"]
-        assert payload.shape[0] == fold.train_set.dims[1]
-        assert len(payload.col_ids) > 0
 
 
 class TestKGFlexLoader:
@@ -328,7 +309,7 @@ class TestInteractionsTextualAttributes:
     def test_load_keys_rows_by_user_item_pair(self):
         config = {
             "dataloader": "InteractionsTextualAttributes",
-            "interaction_features": path_joiner(self.data_path, "features"),
+            "interaction_features": path_joiner(self.data_path, "features.npy"),
             "interaction_ids": path_joiner(self.data_path, "interactions.tsv"),
         }
 
@@ -336,12 +317,12 @@ class TestInteractionsTextualAttributes:
 
         payload = payloads["interaction_features"]
         assert len(payload.row_ids) > 0
-        assert embedding_to_dense(payload).shape[1] == 8
+        assert payload.to_dense().shape[1] == 8
 
     def test_materialization_memory_override_returns_dense_payload(self):
         config = {
             "dataloader": "InteractionsTextualAttributes",
-            "interaction_features": path_joiner(self.data_path, "features"),
+            "interaction_features": path_joiner(self.data_path, "features.npy"),
             "interaction_ids": path_joiner(self.data_path, "interactions.tsv"),
         }
         before_first_load = lambda loader: setattr(loader, "materialization", Materialization.MEMORY)
@@ -359,18 +340,18 @@ class TestTextualAttribute:
     def test_load_returns_item_features_aligned_to_the_train_fold(self):
         config = {
             "dataloader": "TextualAttribute",
-            "textual_features": self.data_path,
+            "textual_features": path_joiner(self.data_path, "features.npy"),
         }
 
         payloads, fold, _ = load_data(config)
-        dense = embedding_to_dense(payloads["item_features"])
+        dense = payloads["item_features"].to_dense()
 
         assert dense.shape == (fold.train_set.dims[1], 8)
 
     def test_materialization_memory_override_returns_dense_payload(self):
         config = {
             "dataloader": "TextualAttribute",
-            "textual_features": self.data_path,
+            "textual_features": path_joiner(self.data_path, "features.npy"),
         }
         before_first_load=lambda loader: setattr(loader, "materialization", Materialization.MEMORY)
 
@@ -387,7 +368,7 @@ class TestVisualAttribute:
     def test_load_uses_row_loader_for_mmap_default(self):
         config = {
             "dataloader": "VisualAttribute",
-            "visual_feature_folder_path": self.data_path,
+            "visual_features": path_joiner(self.data_path, "features.npy"),
         }
 
         payloads, fold, _ = load_data(config)
@@ -395,12 +376,12 @@ class TestVisualAttribute:
         payload = payloads["visual_features"]
         assert payload.dense is None
         assert payload.row_loader is not None
-        assert embedding_to_dense(payload).shape == (fold.train_set.dims[1], 16)
+        assert payload.to_dense().shape == (fold.train_set.dims[1], 16)
 
     def test_materialization_memory_override_returns_dense_payload(self):
         config = {
             "dataloader": "VisualAttribute",
-            "visual_feature_folder_path": self.data_path,
+            "visual_features": path_joiner(self.data_path, "features.npy"),
         }
         before_first_load=lambda loader: setattr(loader, "materialization", Materialization.MEMORY)
 
@@ -409,6 +390,37 @@ class TestVisualAttribute:
         payload = payloads["visual_features"]
         assert payload.row_loader is None
         assert payload.dense is not None
+
+    def test_keeps_only_the_items_with_every_configured_feature(self):
+        config = {
+            "dataloader": "VisualAttribute",
+            "visual_features": path_joiner(self.data_path, "features.npy"),
+            "visual_pca_features": path_joiner(self.data_path, "pca_features.npy"),
+        }
+        before_first_load = lambda loader: setattr(loader, "materialization", Materialization.MEMORY)
+
+        payloads, fold, _ = load_data(config, before_first_load)
+
+        # Only items 1..40 have PCA features
+        _, items = fold.get_users_items()
+        assert set(items) <= {str(i) for i in range(1, 41)}
+        assert payloads["visual_features"].shape == (len(items), 16)
+        assert payloads["visual_pca_features"].shape == (len(items), 4)
+
+    def test_rows_follow_the_ids_file(self):
+        config = {
+            "dataloader": "VisualAttribute",
+            "visual_pca_features": path_joiner(self.data_path, "pca_features.npy"),
+        }
+        before_first_load = lambda loader: setattr(loader, "materialization", Materialization.MEMORY)
+
+        payloads, fold, _ = load_data(config, before_first_load)
+
+        # The ids file lists the items from 40 down to 1
+        matrix = np.load(path_joiner(self.data_path.format("modular_loaders"), "pca_features.npy"))
+        _, inverse_items = fold.get_inverse_mappings()
+        expected = [matrix[40 - int(inverse_items[i])] for i in range(len(inverse_items))]
+        assert np.array_equal(payloads["visual_pca_features"].dense, np.array(expected))
 
 
 class TestWordsTextualAttributes:
@@ -431,7 +443,7 @@ class TestWordsTextualAttributes:
         assert payloads["items_vocab_embeddings"].shape == (60, 8)
         # `tokens` merges user *and* item ids into one flat id space
         assert len(payloads["tokens"].tokens) == len(words.users | words.items)
-        padded, _ = text_to_padded_ids(payloads["tokens"], max_len=3)
+        padded, _ = payloads["tokens"].to_padded_ids(max_len=3)
         assert padded.shape[0] == len(words.users | words.items)
 
 

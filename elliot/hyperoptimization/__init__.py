@@ -4,17 +4,35 @@ Module description:
 """
 
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional, Union
 
 import numpy as np
+import hyperopt
 from hyperopt import anneal
 
 from elliot.utils.enums import ModelType
 
 
-def patch_hyperopt():
-    """Patch hyperopt in place. Idempotent: patched functions are applied only once."""
-    _patch_anneal()
+def get_trainer(model):
+    """Return the trainer class of `model`, the one of its type (its training procedure).
+    Trainers belong to the framework: models never define their own."""
+    from elliot.recommender import (
+        Trainer, TraditionalTrainer, GradientTrainer, PretrainTrainer, GANTrainer
+    )
+
+    match model.__class__.type:
+        case ModelType.ITERATIVE:
+            return Trainer
+        case ModelType.TRADITIONAL:
+            return TraditionalTrainer
+        case ModelType.GRADIENT:
+            return GradientTrainer
+        case ModelType.PRETRAIN:
+            return PretrainTrainer
+        case ModelType.GAN:
+            return GANTrainer
+        case _:
+            raise ValueError(f"Unknown model type '{model.__class__.type}'")
 
 
 def to_native(params: Dict[str, Any]) -> Dict[str, Any]:
@@ -22,19 +40,30 @@ def to_native(params: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v.item() if isinstance(v, np.generic) else v for k, v in params.items()}
 
 
-def get_trainer(model):
-    """Return the trainer class matching the type of `model`."""
-    from elliot.recommender import BaseTrainer, TraditionalTrainer, GeneralTrainer
+def patch_hyperopt():
+    """Patch hyperopt in place. Idempotent: patched functions are applied only once."""
+    _patch_anneal()
 
-    match model.__class__.type:
-        case ModelType.BASE:
-            return BaseTrainer
-        case ModelType.TRADITIONAL:
-            return TraditionalTrainer
-        case ModelType.GENERAL:
-            return GeneralTrainer
-        case _:
-            raise ValueError(f"Unknown model type '{model.__class__.type}'")
+
+def hyperopt_rstate(
+    rstate: Optional[np.random.Generator]
+) -> Union[np.random.Generator, np.random.RandomState, None]:
+    """Return the random state to hand `hyperopt.fmin`: `rstate` itself, a `Generator`,
+    from hyperopt 0.2.7 on; before it, a `RandomState` seeded from `rstate`, which is
+    what `fmin` drew its seeds from (with `randint`).
+
+    Args:
+        rstate (Optional[np.random.Generator]): The random state of the search, None
+            for hyperopt's default.
+
+    Returns:
+        Union[np.random.Generator, np.random.RandomState, None]: The random state for
+            `fmin`.
+    """
+    version = tuple(int(part) for part in hyperopt.__version__.split(".")[:3] if part.isdigit())
+    if rstate is None or version >= (0, 2, 7):
+        return rstate
+    return np.random.RandomState(rstate.integers(2 ** 32 - 1))
 
 
 def _patch_anneal():
@@ -60,7 +89,6 @@ def _patch_anneal():
     anneal.AnnealingAlgo.choose_ltv = choose_ltv
 
 
-# Submodules import the helpers above from the package: keep these imports after them
 from .engine import HyperOptEngine, TuningResult
 from .model_coordinator import ModelCoordinator
 from .runner import (

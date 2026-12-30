@@ -1,8 +1,8 @@
-from typing import Any, Dict, Optional, Tuple, Union
-from ast import literal_eval
+from typing import Any, Dict, Optional, Tuple
+import numpy as np
 
 from elliot.dataset.modular_loaders.abstract_loader import AbstractLoader
-from elliot.dataset.modular_loaders.build import npy_folder_to_embedding_payload, public_id_map
+from elliot.dataset.modular_loaders.build import npy_matrix_to_embedding_payload, public_id_map
 from elliot.dataset.modular_loaders.formats import EmbeddingPayload
 from elliot.utils.enums import AlignmentMode, EntityAxis, Materialization
 from elliot.utils.registry import side_info_registry
@@ -21,111 +21,46 @@ from elliot.utils.registry import side_info_registry
 )
 class VisualAttribute(AbstractLoader):
     """One or more precomputed dense feature vectors per item - raw, PCA-reduced,
-    and/or feature-map - each read from its own folder of `.npy` files (filename
-    stem = item id). Any combination of the three folders may be configured; only
-    those found are returned by `load()`.
+    and/or feature-map - each a `.npy` matrix with one row per item, named by the ids
+    file beside it (see `elliot.utils.npy_ids_path`: `<matrix>_ids.tsv`, line `k`
+    naming the item of row `k`). Any combination of the three may be configured: only
+    the configured ones are returned by `load()`, and only the items in all of them
+    are kept.
     """
 
-    visual_feature_folder_path: Optional[str] = None
-    visual_pca_feature_folder_path: Optional[str] = None
-    visual_feat_map_feature_folder_path: Optional[str] = None
-    images_folder_path: Optional[str] = None
-    image_size_tuple: Optional[str] = None
+    visual_features: Optional[str] = None
+    visual_pca_features: Optional[str] = None
+    visual_feat_map_features: Optional[str] = None
 
     def __init__(self, **params: Any):
         super().__init__(**params)
 
-        # Initializing variables
-        self._visual_features_shape: Optional[int] = None
-        self._visual_pca_features_shape: Optional[int] = None
-        self._visual_feat_map_features_shape: Optional[Tuple[int, ...]] = None
-        self._item_mapping: Dict[str, int] = {}
+        # Every configured matrix, memory-mapped, and the row of each item in it, by payload name
+        self._matrices: Dict[str, Tuple[np.ndarray, Dict[str, int]]] = {}
+        for name in ("visual_features", "visual_pca_features", "visual_feat_map_features"):
+            path = getattr(self, name)
+            if path:
+                self._matrices[name] = self.reader.read_npy(path, mmap_mode="r", ids=True)
 
-        # Parse the configured "(h, w)"-style string into an actual tuple
-        if self.image_size_tuple is not None:
-            self.image_size_tuple = literal_eval(self.image_size_tuple)
-
-        # Union the item ids discovered across every configured feature/image folder
-        items = set()
-
-        folder_items, _, shape = self.reader.discover_npy_ids(
-            folder_path=self.visual_feature_folder_path
-        )
-        items |= folder_items
-        if shape:
-            self._visual_features_shape = shape[0]
-
-        folder_items, _, shape = self.reader.discover_npy_ids(
-            folder_path=self.visual_pca_feature_folder_path
-        )
-        items |= folder_items
-        if shape:
-            self._visual_pca_features_shape = shape[0]
-
-        folder_items, _, shape = self.reader.discover_npy_ids(
-            folder_path=self.visual_feat_map_feature_folder_path
-        )
-        items |= folder_items
-        if shape:
-            self._visual_feat_map_features_shape = shape
-
-        folder_items, _, _ = self.reader.discover_npy_ids(
-            folder_path=self.images_folder_path
-        )
-        items |= folder_items
-
-        # Build a stable, sorted row index over the union of all discovered items
-        if items:
-            self._item_mapping = {item: idx for idx, item in enumerate(sorted(items))}
-
-        self.items = self.items & items
+        # Narrow the item domain to the items with every configured feature
+        for _, rows in self._matrices.values():
+            self.items = self.items & set(rows)
 
     def load(self) -> Dict[str, EmbeddingPayload]:
-        """Materialize the configured visual feature source(s) (raw/PCA/feature-map)
-        into `EmbeddingPayload`s, one named entry per configured folder, via the shared
-        `npy_folder_to_embedding_payload` adapter. When this loader's `materialization`
-        is `LAZY` (read-and-copy on demand) or `MMAP` (memory-mapped on demand, the
-        registered default), each payload exposes a `row_loader` instead of a fully
-        materialized matrix, so a consumer like VBPR/VNPR/DeepStyle/ACF/DVBPR can keep
-        reading one `.npy` file per item on demand during batch sampling; with `MEMORY`
-        each payload is a fully materialized dense matrix instead.
+        """Build one `EmbeddingPayload` per configured matrix, via the shared
+        `npy_matrix_to_embedding_payload` adapter. With `MMAP` (the registered default)
+        or `LAZY` each payload exposes a `row_loader`, so a consumer like VBPR reads
+        only the rows it needs from the memory-mapped matrix; with `MEMORY` each payload
+        is a dense matrix instead.
 
         Returns:
             Dict[str, EmbeddingPayload]: The configured `visual_features`/
-                `visual_pca_features`/`visual_feat_map_features` payloads (only those
-                for which a folder was configured).
+                `visual_pca_features`/`visual_feat_map_features` payloads.
         """
         # Re-index to the current (post-filter) item domain
-        id_map = public_id_map(i for i in self._item_mapping if i in self.items)
+        id_map = public_id_map(self.items)
 
-        def make_payload(
-            folder_path: Optional[str], shape: Optional[Union[int, Tuple[int, ...]]]
-        ) -> Optional[EmbeddingPayload]:
-            if not folder_path or not id_map:
-                return None
-            row_shape = shape if isinstance(shape, tuple) else (shape,)
-            return npy_folder_to_embedding_payload(
-                folder_path, id_map, row_shape, self.materialization, self.reader
-            )
-
-        # Build only the payloads whose folder was actually configured
-        payloads = {}
-        visual = make_payload(
-            self.visual_feature_folder_path, self._visual_features_shape
-        )
-        if visual is not None:
-            payloads["visual_features"] = visual
-
-        pca = make_payload(
-            self.visual_pca_feature_folder_path, self._visual_pca_features_shape
-        )
-        if pca is not None:
-            payloads["visual_pca_features"] = pca
-
-        feat_map = make_payload(
-            self.visual_feat_map_feature_folder_path, self._visual_feat_map_features_shape
-        )
-        if feat_map is not None:
-            payloads["visual_feat_map_features"] = feat_map
-
-        return payloads
+        return {
+            name: npy_matrix_to_embedding_payload(matrix, rows, id_map, self.materialization)
+            for name, (matrix, rows) in self._matrices.items()
+        }

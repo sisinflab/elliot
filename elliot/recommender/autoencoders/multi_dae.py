@@ -1,24 +1,68 @@
 """
-Collaborative Denoising AutoEncoder (PyTorch, GeneralRecommender).
+Collaborative Denoising AutoEncoder (PyTorch, TorchRecommender).
 
 """
 
 
-import numpy as np
 import torch
 from torch import nn
 import torch.nn.functional as F
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GeneralRecommender
-from elliot.recommender.autoencoders.layers import DenoisingAutoEncoder
+from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.init import xavier_normal_init
 from elliot.utils.registry import model_registry
 
 
+class DAEEncoder(nn.Module):
+    def __init__(self, input_dim, intermediate_dim=600, latent_dim=200, dropout_rate=0.0):
+        super().__init__()
+        self.dropout = nn.Dropout(dropout_rate)
+        self.dense_proj = nn.Linear(input_dim, intermediate_dim)
+        self.dense_mean = nn.Linear(intermediate_dim, latent_dim)
+
+    def forward(self, inputs):
+        x = F.normalize(inputs, p=2, dim=1)
+        x = self.dropout(x)
+        x = torch.tanh(self.dense_proj(x))
+        z = torch.tanh(self.dense_mean(x))
+        return z
+
+
+class DAEDecoder(nn.Module):
+    def __init__(self, output_dim, intermediate_dim=600, latent_dim=200):
+        super().__init__()
+        self.dense_proj = nn.Linear(latent_dim, intermediate_dim)
+        self.dense_output = nn.Linear(intermediate_dim, output_dim)
+
+    def forward(self, inputs):
+        x = torch.tanh(self.dense_proj(inputs))
+        return self.dense_output(x)
+
+
+class DenoisingAutoEncoder(nn.Module):
+    def __init__(self, original_dim, intermediate_dim=600, latent_dim=200, dropout_rate=0.0):
+        super().__init__()
+        self.encoder = DAEEncoder(
+            input_dim=original_dim,
+            intermediate_dim=intermediate_dim,
+            latent_dim=latent_dim,
+            dropout_rate=dropout_rate,
+        )
+        self.decoder = DAEDecoder(
+            output_dim=original_dim,
+            intermediate_dim=intermediate_dim,
+            latent_dim=latent_dim,
+        )
+
+    def forward(self, inputs):
+        z = self.encoder(inputs)
+        return self.decoder(z)
+
+
 @model_registry.register()
-class MultiDAE(GeneralRecommender):
+class MultiDAE(TorchRecommender):
     r"""
     Collaborative denoising autoencoder
 
@@ -95,7 +139,7 @@ class MultiDAE(GeneralRecommender):
         return loss
 
     def predict(self, user_indices, item_indices=None, **kwargs):
-        inputs = self._get_user_interactions(user_indices)
+        inputs = self._dense_rows(self._train_matrix, user_indices)
         logits = self._autoencoder(inputs)
         predictions = F.log_softmax(logits, dim=1)
 
@@ -104,10 +148,6 @@ class MultiDAE(GeneralRecommender):
 
         predictions = predictions.gather(1, item_indices.clamp(min=0))
         return predictions
-
-    def _get_user_interactions(self, user_indices):
-        rows = self._train_matrix[user_indices.cpu().numpy()].toarray().astype(np.float32)
-        return torch.from_numpy(rows).to(self._device)
 
     def _l2_penalty(self):
         reg = torch.tensor(0.0, device=self._device)

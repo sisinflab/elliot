@@ -10,13 +10,13 @@ from scipy.special import expit
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import BaseRecommender
+from elliot.recommender.base_recommender import NumpyRecommender
 from elliot.recommender.init import normal_init, xavier_uniform_init
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class BPRMF(BaseRecommender):
+class BPRMF(NumpyRecommender):
     # Model hyperparameters
     factors: int = 10
     learning_rate: float = 0.05

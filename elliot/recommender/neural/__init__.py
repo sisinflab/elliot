@@ -3,7 +3,7 @@ from .generalized_mf import GeneralizedMF
 from .NFM import NFM
 from .DeepFM import DeepFM
 from .DMF import DMF
-from .NAIS import NAIS
+from .nais import NAIS
 from .UserAutoRec import UserAutoRec
 from .ItemAutoRec import ItemAutoRec
 from .ConvNeuMF import ConvNeuMF

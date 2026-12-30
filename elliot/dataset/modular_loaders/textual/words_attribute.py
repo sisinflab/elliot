@@ -47,9 +47,9 @@ class WordsTextualAttributes(AbstractLoader):
         # Shape-sniff via a memory-mapped read: avoids pulling the whole
         # (potentially large) vocabulary embedding matrix into memory just to
         # discover the id domain - the full array is only materialized in load()
-        self._word_feature_shape = self.reader.peek_npy_shape(
-            path=self.users_vocabulary_features
-        )[-1]
+        self._word_feature_shape = self.reader.read_npy(
+            self.users_vocabulary_features, mmap_mode="r"
+        ).shape[-1]
 
         # Optional part-of-speech tags, loaded the same way
         if self.pos_users is not None and self.pos_items is not None:
@@ -106,15 +106,13 @@ class WordsTextualAttributes(AbstractLoader):
 
     def _vocab_payload(self, path: str) -> EmbeddingPayload:
         """Build the `EmbeddingPayload` for one shared vocabulary/token embedding
-        table, honoring `self.materialization`. Unlike the per-item `.npy`-folder
-        loaders, there is exactly one file here (not one per row), so `LAZY` and
-        `MMAP` both have to read it via a memory-mapped `numpy.load`. They differ
-        instead in what they hand back: `MMAP` exposes the memory-mapped table
-        directly as `dense` (bulk/whole-matrix access, still page-cached rather than
-        copied into RAM), while `LAZY` only exposes a `row_loader` over that same
-        memory-mapped table, matching the row-at-a-time access contract every other
-        `LAZY` loader in this codebase uses. `MEMORY` is the only one that actually
-        copies the table into a fresh in-memory array.
+        table, honoring `self.materialization`. `LAZY` and `MMAP` both read it via a
+        memory-mapped `numpy.load`, and differ in what they hand back: `MMAP` exposes
+        the memory-mapped table directly as `dense` (bulk/whole-matrix access, still
+        page-cached rather than copied into RAM), while `LAZY` only exposes a
+        `row_loader` over that same memory-mapped table, matching the row-at-a-time
+        access contract every other `LAZY` loader in this codebase uses. `MEMORY` is
+        the only one that actually copies the table into a fresh in-memory array.
 
         Args:
             path (str): Path to the `.npy` vocabulary/token embedding table.

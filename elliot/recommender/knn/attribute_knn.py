@@ -1,7 +1,6 @@
 import scipy.sparse as sp
 from sklearn.preprocessing import normalize
 
-from elliot.dataset.modular_loaders.materialize import embedding_to_sparse
 from elliot.recommender.knn.knn import ItemKNN, UserKNN
 from elliot.recommender.modules import TermWeighting
 from elliot.utils.registry import model_registry
@@ -16,7 +15,7 @@ class AttributeItemKNN(ItemKNN):
 
     def _neighbor_profiles(self) -> sp.spmatrix:
         payload = self._side_info.get(self.loaders[0])["item_features"]
-        features = embedding_to_sparse(payload)
+        features = payload.to_sparse()
         return TermWeighting.from_name(self.weighting).transform(features)
 
 
@@ -29,7 +28,7 @@ class AttributeUserKNN(UserKNN):
 
     def _neighbor_profiles(self) -> sp.spmatrix:
         payload = self._side_info.get(self.loaders[0])["item_features"]
-        features = embedding_to_sparse(payload)
+        features = payload.to_sparse()
         features = TermWeighting.from_name(self.weighting).transform(features)
 
         # Average of the features of the items each user interacted with

@@ -8,6 +8,9 @@ import importlib
 import pkgutil
 from typing import Optional, Tuple
 
+# Metrics where lower is better: every other metric is maximized
+MINIMIZED_METRICS = frozenset({"MSE", "RMSE", "MAE"})
+
 
 def split_metric(metric: str) -> Tuple[str, Optional[int]]:
     """Split a metric name such as `nDCG@10` into its name and cutoff (None without `@k`)."""
@@ -30,7 +33,6 @@ def import_submodules(package_name: str):
         importlib.import_module(module_name)
 
 
-# Submodules import the helpers above from the package: keep these imports after them
 from .common import check_range
 from .config import ExperimentConfig, build_namespace
 from .data_config import DataConfig, SideInformationConfig

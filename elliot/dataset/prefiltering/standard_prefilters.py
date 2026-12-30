@@ -333,8 +333,7 @@ class PreFilter:
         data: pd.DataFrame,
         filtered_data: Optional[pd.DataFrame] = None
     ) -> pd.DataFrame:
-        """Apply a boolean mask to the data and checks whether the resulting filtered dataset
-        is large enough to be considered valid. If not, returns the original data.
+        """Apply a boolean mask to the data, however many rows it removes.
 
         Args:
             cfg (PreFilteringConfig): The object containing the current strategy configuration.
@@ -343,16 +342,15 @@ class PreFilter:
                 the mask. If None, `self._mask` is applied to `data`.
 
         Returns:
-            pd.DataFrame: The filtered dataset if the ratio of filtered rows is acceptable;
-                otherwise, the original unfiltered dataset.
+            pd.DataFrame: The filtered dataset.
+
+        Raises:
+            ValueError: If the filter removes every interaction.
         """
         filtered_data = filtered_data if filtered_data is not None else data[self._mask]
-        ratio = len(filtered_data) / len(data)
-        if data.empty or ratio < 0.6:
-            self.logger.warning(
-                f"Pre-filtering with strategy {cfg.strategy.value} ignored: "
-                f"dataset is empty or too reduced using threshold {cfg.threshold}."
+        if filtered_data.empty:
+            raise ValueError(
+                f"Pre-filtering with strategy '{cfg.strategy.value}' removes every interaction "
+                f"of the dataset: {cfg.model_dump(mode='json')}."
             )
-            return data
-        else:
-            return filtered_data
+        return filtered_data

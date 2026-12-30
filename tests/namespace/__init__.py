@@ -38,5 +38,10 @@ params_namespace_fail = {
     "invalid_evaluation_target_for_session_models": generate_param_combinations(
         ["target"],
         {"target": ["all", "first"]}
+    ),
+    # Loaded pretrained weights start a training, and skip the pretraining
+    "invalid_pretrained_weights": generate_param_combinations(
+        ["meta"],
+        {"meta": [{"restore": True}, {"save_pretrained": True}]}
     )
 }

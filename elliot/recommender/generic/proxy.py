@@ -4,12 +4,12 @@ import numpy as np
 import pandas as pd
 import torch
 
-from elliot.recommender.base_recommender import BaseRecommender
+from elliot.recommender.base_recommender import NumpyRecommender
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class ProxyRecommender(BaseRecommender):
+class ProxyRecommender(NumpyRecommender):
     path: str = ""
     id_space: str = "public"
     deduplicate: bool = True

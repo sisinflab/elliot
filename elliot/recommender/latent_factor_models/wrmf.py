@@ -10,13 +10,13 @@ from tqdm import tqdm
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import BaseRecommender
+from elliot.recommender.base_recommender import NumpyRecommender
 from elliot.recommender.init import normal_init
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class WRMF(BaseRecommender):
+class WRMF(NumpyRecommender):
     """
     Weighted XXX Matrix Factorization
 
@@ -77,7 +77,6 @@ class WRMF(BaseRecommender):
         C = self.C
         C_ = C.tocsc()
         YtY = self.Y.T @ self.Y
-        XtX = self.X.T @ self.X
 
         # === USER UPDATES ===
         for u in tqdm(range(self._num_users), desc="Updating users"):
@@ -95,6 +94,8 @@ class WRMF(BaseRecommender):
             self.X[u] = np.linalg.solve(A, b)
 
         # === ITEM UPDATES ===
+        # Of the user factors just updated
+        XtX = self.X.T @ self.X
         for i in tqdm(range(self._num_items), desc="Updating items"):
             col_start, col_end = C_.indptr[i], C_.indptr[i + 1]
             user_idx = C_.indices[col_start:col_end]

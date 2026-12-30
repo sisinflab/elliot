@@ -14,6 +14,8 @@ read_sequence_tabular = reader.read_sequence_tabular
 read_folder = reader.read_folder
 read_model = reader.read_model
 read_json = reader.read_json
+read_npy = reader.read_npy
+read_triples_as_tuples = reader.read_triples_as_tuples
 
 
 class TestReadTabular:
@@ -194,91 +196,75 @@ class TestReadFolder:
         assert [file_full_name(f) for f in files] == ["a.tsv"]
 
 
-# class TestReadMapping:
-#
-#     def test_basic_mapping(self, tmp_path):
-#         path = tmp_path / "map.tsv"
-#         path.write_text("1\t10\t20\n2\t30\n")
-#
-#         mapping = Reader().read_mapping(str(path), dtype="int")
-#
-#         assert set(mapping[1]) == {10, 20}
-#         assert mapping[2] == [30]
-#
-#     def test_bracketed_identifier(self, tmp_path):
-#         path = tmp_path / "map.tsv"
-#         path.write_text("[42]\t100\t200\n")
-#
-#         mapping = Reader().read_mapping(str(path), dtype="int")
-#
-#         assert set(mapping[42]) == {100, 200}
-#
-#     def test_remove_duplicates_false_keeps_order_and_repeats(self, tmp_path):
-#         path = tmp_path / "map.tsv"
-#         path.write_text("1\t10\t10\t20\n")
-#
-#         mapping = Reader().read_mapping(str(path), dtype="int", remove_duplicates=False)
-#
-#         assert mapping[1] == [10, 10, 20]
-#
-#     def test_callback_fn_applied(self, tmp_path):
-#         path = tmp_path / "map.tsv"
-#         path.write_text("1\t10\n")
-#
-#         mapping = Reader().read_mapping(
-#             str(path), dtype="int", callback_fn=lambda m, extra: {**m, "extra": extra}, extra=True
-#         )
-#
-#         assert mapping["extra"] is True
-#         assert mapping[1] == [10]
+class TestReadModel:
+    path = path_joiner(reader_folder, "best-weights-mymodel.pth")
+
+    def test_reads_model_by_path(self):
+        assert read_model(self.path) == {"weights": [1, 2, 3]}
+
+    def test_accepted_extension(self):
+        assert read_model(self.path, ext=[".pt", ".pth"]) == {"weights": [1, 2, 3]}
 
 
-def test_read_model():
-    model_obj = {"weights": [1, 2, 3]}
+class TestReadModelFailures:
 
-    loaded = read_model(reader_folder, model_name="mymodel")
+    def test_missing_file(self):
+        with pytest.raises(FileNotFoundError):
+            read_model(path_joiner(reader_folder, "missing.pth"))
 
-    assert loaded == model_obj
-
-
-def test_read_json():
-    path = reader_path("data", ext="json")
-
-    data = read_json(path)
-
-    assert data == {"a": 1, "b": [1, 2, 3]}
+    def test_extension_not_accepted(self):
+        with pytest.raises(ValueError):
+            read_model(path_joiner(reader_folder, "best-weights-mymodel.pth"), ext=[".pt"])
 
 
-class TestDiscoverNpyIds:
+class TestReadJson:
 
-    def test_lists_ids_and_sniffs_shape(self):
-        ids, id_map, shape = reader.discover_npy_ids(reader_path(folder="npy"))
+    def test_reads_json(self):
+        path = reader_path("data", ext="json")
 
-        assert ids == {"1", "2"}
-        assert set(id_map.keys()) == {"1", "2"}
-        assert shape == (2,)
+        data = read_json(path)
 
-    def test_falsy_folder_returns_empty(self):
-        assert reader.discover_npy_ids(None) == (set(), {}, None)
+        assert data == {"a": 1, "b": [1, 2, 3]}
 
 
 class TestReadNpy:
+    path = reader_path("features", ext="npy")
 
     def test_loads_full_array(self):
-        path = reader_path(folder=path_joiner("npy", "1.npy"))
+        loaded = read_npy(self.path)
 
-        loaded = reader.read_npy(path)
-
-        assert list(loaded) == [1.0, 2.0]
+        assert loaded.tolist() == [[1.0, 2.0], [3.0, 4.0]]
         assert not isinstance(loaded, np.memmap)
 
     def test_mmap_mode_returns_memmap_without_full_copy(self):
-        path = reader_path(folder=path_joiner("npy", "1.npy"))
-
-        loaded = reader.read_npy(path, mmap_mode="r")
+        loaded = read_npy(self.path, mmap_mode="r")
 
         assert isinstance(loaded, np.memmap)
-        assert list(loaded) == [1.0, 2.0]
+        assert loaded.tolist() == [[1.0, 2.0], [3.0, 4.0]]
+
+    def test_ids_map_every_id_to_its_row(self):
+        matrix, rows = read_npy(self.path, mmap_mode="r", ids=True)
+
+        assert isinstance(matrix, np.memmap)
+        assert matrix.tolist() == [[1.0, 2.0], [3.0, 4.0]]
+        assert rows == {"1": 0, "2": 1}
+
+
+class TestReadNpyFailures:
+
+    @pytest.mark.parametrize("ids, match", [
+        ("1\n", "names 1 rows"),
+        ("1\n2\n3\n", "names 3 rows"),
+        ("1\n1\n", "more than once"),
+        ("1\n\n", "empty id"),
+    ])
+    def test_ids_not_naming_every_row_once(self, tmp_path, ids, match):
+        path = str(tmp_path / "features.npy")
+        np.save(path, np.zeros((2, 3)))
+        (tmp_path / "features_ids.tsv").write_text(ids)
+
+        with pytest.raises(ValueError, match=match):
+            read_npy(path, ids=True)
 
 
 class TestReadTriplesAsTuples:
@@ -286,21 +272,21 @@ class TestReadTriplesAsTuples:
     def test_tsv_splits_on_tab(self):
         path = reader_path("triples")
 
-        triples = reader.read_triples_as_tuples(path)
+        triples = read_triples_as_tuples(path)
 
         assert triples == [("e1", "rel1", "e2"), ("e2", "rel2", "e3")]
 
     def test_non_tsv_splits_on_whitespace(self):
         path = reader_path("triples", ext="txt")
 
-        triples = reader.read_triples_as_tuples(path)
+        triples = read_triples_as_tuples(path)
 
         assert triples == [("e1", "rel1", "e2"), ("e2", "rel2", "e3")]
 
     def test_reads_utf8_regardless_of_platform_default(self):
         path = reader_path("triples_utf8")
 
-        triples = reader.read_triples_as_tuples(path)
+        triples = read_triples_as_tuples(path)
 
         assert triples == [("café", "relà", "naïve")]
 

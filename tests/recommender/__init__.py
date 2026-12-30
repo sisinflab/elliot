@@ -19,6 +19,25 @@ params_early_stopping_fail = {
 }
 
 
+# Trainer
+
+params_trainer_fail = {
+    # The first validation epoch after the last epoch
+    "late_validation": generate_param_combinations(
+        [("epochs", "meta")],
+        {
+            "epochs": [1],
+            "meta": [{"validation_rate": 2}]
+        }
+    ),
+    # Pretrained weights of a model without pretraining
+    "pretrained_without_pretraining": generate_param_combinations(
+        ["meta"],
+        {"meta": [{"save_pretrained": True}, {"load_pretrained": "weights.pth"}]}
+    )
+}
+
+
 # Similarity
 
 params_similarity_fail = {
@@ -40,5 +59,20 @@ params_bm25_fail = {
             "k1": [0, -1.2],
             "b": [-0.1, 1.5]
         }
+    )
+}
+
+
+# Adversarial perturbation
+
+params_perturbation_fail = {
+    "invalid": generate_param_combinations(
+        ["eps", "eps_iter", "nb_iter"],
+        {
+            "eps": [-0.1],
+            "eps_iter": [0, -0.01],
+            "nb_iter": [0, -2]
+        },
+        base={"eps": 0.1}
     )
 }

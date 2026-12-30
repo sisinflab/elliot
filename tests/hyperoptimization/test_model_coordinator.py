@@ -15,9 +15,10 @@ no_validation = {"test_splitting": {"strategy": "temporal_holdout", "test_ratio"
 with_validation = {**no_validation, "validation_splitting": {"strategy": "temporal_holdout", "test_ratio": 0.2}}
 
 
-def get_coordinator(model_name, model_dict, splitting=no_validation):
+def get_coordinator(model_name, model_dict, splitting=no_validation, **experiment):
     config_data = {
         "experiment": {
+            **experiment,
             "dataset": "hyperopt_pipeline",
             "random_seed": 42,
             "data_config": {
@@ -53,6 +54,7 @@ class TestModelCoordinator:
         assert payload["val_metric"] == payload["val_results"][5]["nDCG"]
         assert payload["loss"] == -payload["val_metric"]
         assert payload["trend"]["val_metric_name"] == "nDCG@5"
+        assert "val_variant_results" not in payload and "val_variant_metrics" not in payload["trend"]
         # The explored values are applied to a copy: the search space is left as it is
         assert coordinator.model_config.neighborhood == [3, 5]
 
@@ -78,6 +80,63 @@ class TestModelCoordinator:
         objective = coordinator._compute_objective({5: {metric: 0.3}}, [], coordinator.model_config)
 
         assert objective["loss"] == expected_loss
+
+    def test_objective_with_variants(self):
+        coordinator = get_coordinator("AMF", {
+            "meta": {"eval_perturbations": True},
+            "epochs": 2,
+            "factors": [4, 8],
+            "eps": 0.5,
+            "pretrain_epochs": 1,
+            "nb_iter": 2
+        })
+
+        payload = coordinator.objective({"factors": 4})
+
+        # The variants at the best epoch, and their validation metric at every epoch
+        assert set(payload["val_variant_results"]) == {"SSAP", "MSAP"}
+        assert set(payload["val_variant_results"]["SSAP"][5]) == {"nDCG"}
+        assert set(payload["trend"]["val_variant_metrics"]) == {"MSAP", "SSAP"}
+        assert len(payload["trend"]["val_variant_metrics"]["MSAP"]) == len(payload["trend"]["val_epochs"]) == 2
+
+        # The pretraining epochs, apart from the validated ones
+        assert payload["trend"]["pretrain_epochs"] == [1]
+        assert len(payload["trend"]["pretrain_loss"]) == 1
+
+    def test_objective_gan(self):
+        coordinator = get_coordinator("IRGAN", {
+            "epochs": 1,
+            "factors": [4, 8],
+            "d_pretrain_epochs": 1,
+            "g_pretrain_epochs": 1,
+            "g_steps": 1
+        })
+
+        payload = coordinator.objective({"factors": 4})
+
+        # The discriminator, then the generator, pretrained before the validated epoch
+        assert payload["status"] == STATUS_OK
+        assert payload["trend"]["pretrain_epochs"] == [1, 2]
+        assert payload["trend"]["val_epochs"] == [1]
+
+    def test_objective_gan_pretrained(self, tmp_path):
+        model = {"epochs": 1, "factors": [4, 8], "d_pretrain_epochs": 1, "g_pretrain_epochs": 1}
+
+        # Pretrained, its weights saved before its training
+        get_coordinator(
+            "IRGAN", {**model, "meta": {"save_pretrained": True}}, path_output_rec_weight=str(tmp_path)
+        ).objective({"factors": 4})
+        saved = list(tmp_path.glob("pretrained-weights-IRGAN*.pth"))
+        assert len(saved) == 1
+
+        # Trained from the saved weights, without pretraining
+        payload = get_coordinator(
+            "IRGAN", {**model, "meta": {"load_pretrained": str(saved[0])}}
+        ).objective({"factors": 4})
+
+        assert payload["status"] == STATUS_OK
+        assert "pretrain_epochs" not in payload["trend"]
+        assert payload["trend"]["val_epochs"] == [1]
 
     def test_quantized_values_are_cast(self):
         coordinator = get_coordinator("BPRMF", {"factors": ["quniform", 4, 16, 4]})
@@ -122,6 +181,13 @@ class TestModelCoordinatorFailures:
 
         with pytest.raises(ValueError):
             coordinator.objective({"neighborhood": params["neighborhood"]})
+
+    @pytest.mark.parametrize("params", p["pretrained_without_pretraining"])
+    def test_pretrained_without_pretraining(self, params):
+        coordinator = get_coordinator("ItemKNN", {"neighborhood": [3, 5], "meta": params["meta"]})
+
+        with pytest.raises(ValueError, match="has no pretraining"):
+            coordinator.objective({"neighborhood": 3})
 
 
 if __name__ == "__main__":

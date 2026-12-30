@@ -9,14 +9,13 @@ from torch import nn
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GeneralRecommender
+from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.init import xavier_uniform_init
 from elliot.utils.registry import model_registry
 
 
-# NOTE: Model with poor performance. Consider to use FunkSVD, instead.
 @model_registry.register()
-class MF(GeneralRecommender):
+class MF(TorchRecommender):
     """
     Matrix Factorization
 
@@ -87,7 +86,11 @@ class MF(GeneralRecommender):
 
         output = self.forward(user, pos)
 
-        reg = self.user_mf_embedding.weight.pow(2).sum() + self.item_mf_embedding.weight.pow(2).sum()
+        # L2 of the batch's embeddings, averaged over the batch like the loss
+        reg = (
+            self.user_mf_embedding.weight[user].pow(2).sum() +
+            self.item_mf_embedding.weight[pos].pow(2).sum()
+        ) / len(user)
         loss = self.loss(label.float(), output) + self.lambda_weights * reg
 
         return loss

@@ -24,16 +24,20 @@ from .generic import ProxyRecommender
 
 from .base_recommender import (
     AbstractRecommender,
-    BaseRecommender,
+    NumpyRecommender,
     TraditionalRecommender,
-    GeneralRecommender,
-    GraphBasedRecommender,
-    KnowledgeAwareRecommender,
+    TorchRecommender,
+    PretrainMixin,
+    GANMixin,
+    GraphBasedMixin,
+    KnowledgeAwareMixin,
+    ContextRecommender,
     SequentialRecommender
 )
 from .base_trainer import (
-    AbstractTrainer,
-    BaseTrainer,
+    Trainer,
     TraditionalTrainer,
-    GeneralTrainer
+    GradientTrainer,
+    PretrainTrainer,
+    GANTrainer
 )

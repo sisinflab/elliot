@@ -3,9 +3,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from elliot.dataset import Interactions
-from elliot.dataset.modular_loaders.materialize import dedupe_edges
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GraphBasedRecommender, KnowledgeAwareRecommender
+from elliot.recommender.base_recommender import GraphBasedMixin, KnowledgeAwareMixin, TorchRecommender
 from elliot.recommender.init import xavier_uniform_init
 from elliot.recommender.layers import EdgeDropout, RelationWeightedMeanAggregator, SparseDropout
 from elliot.utils.registry import model_registry
@@ -183,7 +182,7 @@ class GraphConv(nn.Module):
 
 
 @model_registry.register()
-class KGIN(KnowledgeAwareRecommender, GraphBasedRecommender):
+class KGIN(KnowledgeAwareMixin, GraphBasedMixin, TorchRecommender):
     """
     Learning Intents behind Interactions with Knowledge Graph for Recommendation
 
@@ -257,10 +256,8 @@ class KGIN(KnowledgeAwareRecommender, GraphBasedRecommender):
         self.n_relations = self.n_relations + 1
 
         # KG relation graph: the (head, tail) edges plus their parallel relation type,
-        # de-duplicated since relation-aware propagation expects one edge per distinct triple,
-        # not per occurrence in the raw data
-        edge_index = torch.stack([self.kg_heads, self.kg_tails], dim=0)
-        self.edge_index, self.edge_type = dedupe_edges(edge_index, self.kg_relations, device=self._device)
+        # one edge per distinct triple
+        self.edge_index, self.edge_type = self._kg["kg_triples"].to_typed_edge_index(device=self._device)
 
         # Shift relation ids by 1 to keep id 0 reserved for "interacts"
         self.edge_type = self.edge_type + 1

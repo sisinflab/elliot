@@ -284,6 +284,15 @@ class TestNamespaceFailures:
         with pytest.raises(ValueError):
             build_namespace(config_path=config_path, config_data=config_data)
 
+    @pytest.mark.parametrize("params", p["invalid_pretrained_weights"])
+    def test_invalid_pretrained_weights(self, params):
+        config_data = _sample_config({
+            "models": {"AMF": {"meta": {"load_pretrained": "weights.pth", **params["meta"]}}}
+        })
+
+        with pytest.raises(ValueError):
+            build_namespace(config_path=config_path, config_data=config_data)
+
 
 if __name__ == '__main__':
     pytest.main()

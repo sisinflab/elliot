@@ -10,7 +10,7 @@ from tqdm import tqdm
 from elliot.dataset.samplers import pairwise as cs
 from elliot.recommender import BaseRecommenderModel
 from elliot.recommender.base_recommender_model import init_charger
-from elliot.recommender.knowledge_aware.kaHFM_batch.tfidf_utils import TFIDF
+from elliot.recommender.knowledge_aware.kahfm_embeddings.tfidf_utils import TFIDF
 from elliot.recommender.knowledge_aware.kahfm_embeddings.kahfm_embeddings_model import KaHFMEmbeddingsModel
 from elliot.recommender.recommender_utils_mixin import RecMixin
 from elliot.utils.write import store_recommendation

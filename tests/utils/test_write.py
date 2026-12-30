@@ -6,7 +6,11 @@ from pathlib import Path
 from elliot.utils.write import Writer
 from elliot.utils.folder import path_joiner, check_path
 
-from tests.utils.test_read import read_tabular, read_sequence_tabular, read_model, read_json, reader
+from elliot.utils import model_file_name
+
+from tests.utils.test_read import (
+    read_tabular, read_sequence_tabular, read_model, read_json, reader
+)
 from tests.utils import writer_path
 
 writer = Writer()
@@ -223,6 +227,11 @@ class TestWriteModel:
         write_model({"weights": [1]}, tmp_path, model_name="mymodel", ext=".pt")
 
         assert check_path(writer_path(tmp_path, "best-weights-mymodel", ext="pt"))
+
+    def test_custom_prefix(self, tmp_path):
+        write_model({"weights": [1]}, tmp_path, model_name="mymodel", prefix="pretrained-weights")
+
+        assert check_path(writer_path(tmp_path, "pretrained-weights-mymodel", ext="pth"))
 
 
 class TestWriteRecommendations:
@@ -450,7 +459,24 @@ class TestReaderWriterInteroperability:
         model_obj = {"weights": [1, 2, 3]}
 
         write_model(model_obj, tmp_path, model_name="mymodel")
-        loaded = read_model(tmp_path, model_name="mymodel")
+        loaded = read_model(path_joiner(tmp_path, f"{model_file_name('mymodel')}.pth"))
+
+        assert loaded == model_obj
+
+    def test_long_model_name_roundtrip(self, tmp_path):
+        model_obj = {"weights": [1, 2, 3]}
+        model_name = "IRGAN_" + "_".join(f"param{i}=0$1000" for i in range(40))
+
+        write_model(model_obj, tmp_path, model_name=model_name)
+        loaded = read_model(path_joiner(tmp_path, f"{model_file_name(model_name)}.pth"))
+
+        assert loaded == model_obj
+
+    def test_pretrained_model_roundtrip(self, tmp_path):
+        model_obj = {"weights": [1, 2, 3]}
+
+        write_model(model_obj, tmp_path, model_name="mymodel", prefix="pretrained-weights")
+        loaded = read_model(path_joiner(tmp_path, "pretrained-weights-mymodel.pth"))
 
         assert loaded == model_obj
 

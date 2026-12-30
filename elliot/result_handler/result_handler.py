@@ -15,6 +15,7 @@ _EVAL_RESULTS = "test_results"
 _EVAL_STD_RESULTS = "test_std_results"
 _EVAL_MEAN_RESULTS = "test_mean_results"
 _EVAL_STAT_RESULTS = "test_statistical_results"
+_EVAL_VARIANT_RESULTS = "test_variant_results"
 _EVAL_TIME = "time"
 
 STAT_TESTS = {
@@ -56,8 +57,10 @@ class ResultHandler:
 
         if self.results_config.save_performance:
             self.save_results(output=output, triplets=False)
+            self.save_variant_results(output=output, triplets=False)
         if self.results_config.save_performance_triplets:
             self.save_results(output=output, triplets=True)
+            self.save_variant_results(output=output, triplets=True)
 
         if self.results_config.save_fold_stats:
             self.save_results(output=output, key="test_mean_results", triplets=False)
@@ -144,6 +147,39 @@ class ResultHandler:
             triplets=triplets
         )
 
+    def save_variant_results(self, output="", triplets=False):
+        """Write the test results of the models that have variants
+        (`AbstractRecommender.eval_variants`), apart from those of the models: for every
+        such model, a row with its own results and a row per variant, named
+        `<model>-<variant>`. Nothing is written if no model has variants.
+
+        Args:
+            output (str): The output folder.
+            triplets (bool): Whether to write the results as triplets.
+        """
+        rows = {}
+        for name, entry in self.results.items():
+            variants = entry.get(_EVAL_VARIANT_RESULTS)
+            if not variants:
+                continue
+            for k, metrics in entry[_EVAL_RESULTS].items():
+                rows.setdefault(k, {})[name] = metrics
+                for label, results in variants.items():
+                    rows[k][f"{name}-{label}"] = results[k]
+
+        if not rows:
+            return
+
+        self.writer.write_results(
+            results=rows,
+            save_folder=output,
+            file_name=f"_{_EVAL_VARIANT_RESULTS}{self._suffix}",
+            header=self.results_config.writer.header,
+            ext=self.results_config.writer.ext,
+            sep=self.results_config.writer.sep,
+            triplets=triplets
+        )
+
     def save_times(self, output=""):
         data = {
             name: {_EVAL_TIME: entry[_EVAL_TIME]}
@@ -189,6 +225,8 @@ class ResultHandler:
                         "params": self._to_json(entry.get("params")),
                         "val_results": self._to_json(entry.get("val_results"))
                     })
+                    if "val_variant_results" in entry:
+                        rows[-1]["val_variant_results"] = self._to_json(entry["val_variant_results"])
                 trials_dict[model_name] = rows
 
             self.writer.write_trials(

@@ -38,8 +38,7 @@ class TestPreFilter:
         filtered = load_data(config)
 
         assert not filtered.empty
-        if len(filtered) < 20:
-            assert all(filtered["rating"] >= 3)
+        assert all(filtered["rating"] >= 3)
 
     def test_global_average(self):
         config = {
@@ -68,8 +67,18 @@ class TestPreFilter:
         filtered = load_data(config)
 
         assert not filtered.empty
-        if len(filtered) < 13:
-            assert filtered['userId'].value_counts().min() >= 2
+        assert filtered['userId'].value_counts().min() >= 2
+
+    def test_user_k_core_removing_most_interactions(self):
+        config = {
+            "strategy": "user_k_core",
+            "core": 4
+        }
+
+        filtered = load_data(config)
+
+        assert len(filtered) == 4
+        assert set(filtered['userId']) == {"3"}
 
     def test_item_k_core(self):
         config = {
@@ -80,8 +89,7 @@ class TestPreFilter:
         filtered = load_data(config)
 
         assert not filtered.empty
-        if len(filtered) < 14:
-            assert filtered['itemId'].value_counts().min() >= 3
+        assert filtered['itemId'].value_counts().min() >= 3
 
     def test_iterative_k_core(self):
         config = {
@@ -92,9 +100,8 @@ class TestPreFilter:
         filtered = load_data(config)
 
         assert not filtered.empty
-        if len(filtered) < 8:
-            assert filtered['userId'].value_counts().min() >= 2
-            assert filtered['itemId'].value_counts().min() >= 2
+        assert filtered['userId'].value_counts().min() >= 2
+        assert filtered['itemId'].value_counts().min() >= 2
 
     def test_n_rounds_k_core(self):
         config = {
@@ -106,9 +113,8 @@ class TestPreFilter:
         filtered = load_data(config)
 
         assert not filtered.empty
-        if len(filtered) < 9:
-            assert filtered['userId'].value_counts().min() >= 2
-            assert filtered['itemId'].value_counts().min() >= 2
+        assert filtered['userId'].value_counts().min() >= 2
+        assert filtered['itemId'].value_counts().min() >= 2
 
     def test_retain_cold_users(self):
         config = {
@@ -119,8 +125,7 @@ class TestPreFilter:
         filtered = load_data(config)
 
         assert not filtered.empty
-        if len(filtered) < 13:
-            assert filtered['userId'].value_counts().min() <= 2
+        assert filtered['userId'].value_counts().min() <= 2
 
 
 class TestPreFilterFailures:
@@ -151,6 +156,15 @@ class TestPreFilterFailures:
         }
 
         with pytest.raises(ValueError):
+            load_data(config)
+
+    def test_user_k_core_removing_every_interaction(self):
+        config = {
+            "strategy": "user_k_core",
+            "core": 5
+        }
+
+        with pytest.raises(ValueError, match="removes every interaction"):
             load_data(config)
 
     @pytest.mark.parametrize("params", p["invalid_item_k_core"])

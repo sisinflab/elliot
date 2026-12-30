@@ -128,6 +128,14 @@ class TestEarlyStopping:
         stop, _ = stop_true(config)
         assert stop == False
 
+    @pytest.mark.parametrize("monitor, mode", [
+        ("loss", "min"), (f"{metric}@{cutoff}", "max"), ("RMSE@10", "min"), ("mae@10", "min")
+    ])
+    def test_auto_mode(self, monitor, mode):
+        early_stopping = EarlyStopping(EarlyStoppingConfig(monitor=monitor, patience=3))
+
+        assert early_stopping.mode == mode
+
     def test_initialization_with_none_config(self):
         early_stopping = EarlyStopping(None)
 

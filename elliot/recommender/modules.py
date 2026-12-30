@@ -1,26 +1,108 @@
-import os
+from typing import Any, Callable, List, Optional, Sequence, Tuple, Union
 from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property
-from typing import Any, Optional, Tuple, Union
+import os
 import numpy as np
-import psutil
 import scipy.sparse as sp
 import similaripy as sim
 import torch
 from sklearn.metrics import pairwise_distances
 from sklearn.preprocessing import normalize
 from torch import Tensor
+from torch.nn import functional as F
 from torch_geometric import EdgeIndex
 from tqdm import tqdm
 
+from elliot.dataset.modular_loaders.formats import EmbeddingPayload
+from elliot.utils import format_bytes, logging, memory_budget, require_memory
 
-class Similarity:
+
+class LazyRows:
+    """A matrix kept whole in memory if it fits in the memory budget
+    (`memory_budget`), its rows computed (or read) when requested otherwise,
+    so that the models using it never deal with memory: they call `build()`
+    once, then request rows. A matrix whose rows cannot be computed on demand
+    (`by_rows` False) must fit.
+
+    Subclasses estimate its size (`estimate_bytes`), compute it whole
+    (`compute_matrix`), describe it (`description`) and give its rows.
+
+    As an attribute of a numpy model listed in `params_to_save`, the matrix
+    built (`matrix`, None if computed on demand) is saved and restored.
+    """
+
+    matrix = None
+    by_rows = True
+
+    @property
+    def description(self) -> str:
+        """What the matrix is, for the logs and the errors."""
+        return self.__class__.__name__
+
+    def estimate_bytes(self, num_rows: Optional[int] = None) -> int:
+        """Estimate the memory needed to keep some rows of the matrix.
+
+        Args:
+            num_rows (Optional[int]): The rows. Defaults to None, all of them.
+
+        Returns:
+            int: The estimated bytes.
+        """
+        raise NotImplementedError()
+
+    def compute_matrix(self) -> Any:
+        """Compute the whole matrix, as `matrix` keeps it.
+
+        Returns:
+            Any: The matrix.
+        """
+        raise NotImplementedError()
+
+    def fits_in_memory(self) -> bool:
+        """Whether the whole matrix fits in the memory budget.
+
+        Returns:
+            bool: True if `build` keeps the whole matrix.
+        """
+        return self.estimate_bytes() <= memory_budget()
+
+    def build(self) -> Any:
+        """Keep the whole matrix in memory if it fits, otherwise leave its rows
+        to be computed when requested.
+
+        Returns:
+            Any: The matrix, None if its rows are computed on demand.
+
+        Raises:
+            MemoryError: If the matrix does not fit and its rows cannot be
+                computed on demand.
+        """
+        self.matrix = None
+        if not self.by_rows:
+            require_memory(self.estimate_bytes(), self.description)
+        elif not self.fits_in_memory():
+            logging.get_logger(self.__class__.__name__).info(
+                f"{self.description} does not fit in memory: computing its rows when requested",
+                extra={
+                    "context": {
+                        "estimated": format_bytes(self.estimate_bytes()), 
+                        "budget": format_bytes(memory_budget())
+                    }
+                }
+            )
+            return None
+        self.matrix = self.compute_matrix()
+        return self.matrix
+
+
+class Similarity(LazyRows):
     """Similarity between the rows of `X` and those of `Y`: a similarity, or a
     distance `d` mapped to the similarity `1 / (1 + d)`. Without `Y` the rows
     of `X` are compared with each other, and a row is never its own neighbor.
 
-    Models whose whole matrix does not fit in memory (`fits_in_memory`) can
-    compute only the rows they need, when they need them.
+    Models call `build()` (see `LazyRows`), then request rows with `get_rows`:
+    the whole matrix is kept only if it fits in memory, its rows are computed
+    when requested otherwise. A transposed matrix (`transpose`) must fit.
 
     Args:
         X (Union[np.ndarray, sp.spmatrix]): The rows to find the neighbors of.
@@ -32,6 +114,11 @@ class Similarity:
         asymmetric_alpha (float): Alpha of the asymmetric cosine. Defaults to 0.5.
         alpha (float): Alpha of tversky and rp3beta. Defaults to 1.0.
         beta (float): Beta of tversky and rp3beta. Defaults to 1.0.
+        l1_normalize (bool): Whether each row is divided by the sum of its
+            values. Defaults to False.
+        transpose (bool): Whether the matrix is kept transposed, the neighbors
+            of row `i` of `X` in its column `i` (e.g. to multiply profiles by it).
+            Its rows cannot be computed on demand. Defaults to False.
         verbose (bool): Whether `compute_similarity` shows its progress.
             Defaults to True.
 
@@ -57,6 +144,8 @@ class Similarity:
         asymmetric_alpha: float = 0.5,
         alpha: float = 1.0,
         beta: float = 1.0,
+        l1_normalize: bool = False,
+        transpose: bool = False,
         verbose: bool = True
     ):
         supported = self.SUPPORTED_SIMILARITIES | self.SUPPORTED_DISSIMILARITIES
@@ -71,6 +160,9 @@ class Similarity:
         self.asymmetric_alpha = asymmetric_alpha
         self.alpha = alpha
         self.beta = beta
+        self.l1_normalize = l1_normalize
+        self.transpose = transpose
+        self.by_rows = not transpose
         self.verbose = verbose
         self.exclude_self = Y is None
         self.shape = (X.shape[0], X.shape[0] if Y is None else Y.shape[0])
@@ -83,6 +175,32 @@ class Similarity:
         self._min_block_rows = 1024   # they only raise the memory peak
 
     # Computation
+
+    def get_rows(self, rows: np.ndarray, dense: bool = False) -> Union[np.ndarray, sp.csr_matrix]:
+        """Some rows of the similarity matrix: from the matrix kept by `build`,
+        or computed now if it was not kept (or is kept transposed).
+
+        Args:
+            rows (np.ndarray): The rows of `X`, in any order and possibly repeated.
+            dense (bool): Whether to return a dense array. Defaults to False.
+
+        Returns:
+            Union[np.ndarray, sp.csr_matrix]: The `(len(rows), len(Y))` similarity
+                matrix, row `i` holding the neighbors of row `rows[i]` of `X`.
+        """
+        if self.matrix is None or self.transpose:
+            return self.compute_rows(rows, dense=dense)
+        w_mat = self.matrix[np.asarray(rows)]
+        return w_mat.toarray() if dense and sp.issparse(w_mat) else w_mat
+
+    def compute_matrix(self) -> sp.csr_matrix:
+        """Compute the whole similarity matrix, transposed if `transpose`.
+
+        Returns:
+            sp.csr_matrix: The `(len(X), len(Y))` similarity matrix, or its transpose.
+        """
+        w_mat = self.compute_similarity()
+        return w_mat.T.tocsr() if self.transpose else w_mat
 
     def compute_similarity(self) -> sp.csr_matrix:
         """Compute the whole similarity matrix.
@@ -125,6 +243,8 @@ class Similarity:
                 block = block.toarray()
             elif not dense and not sp.issparse(block):
                 block = sp.csr_matrix(block)
+            if self.l1_normalize:
+                block = normalize(block, norm="l1", axis=1)
             blocks.append(block)
 
         w_mat = np.vstack(blocks) if dense else sp.vstack(blocks, format="csr")
@@ -151,19 +271,16 @@ class Similarity:
 
     # Memory
 
-    def memory_budget(self) -> int:
-        """The bytes a computation may use.
-
-        Returns:
-            int: Half of the memory available now.
-        """
-        return psutil.virtual_memory().available // 2
+    @property
+    def description(self) -> str:
+        return f"The {self.shape[0]} x {self.shape[1]} '{self.similarity}' similarity matrix"
 
     def estimate_bytes(self, num_rows: Optional[int] = None) -> int:
         """Estimate the memory needed to keep some rows of the matrix: the rows
-        themselves, twice (the blocks and the matrix they are joined in), each
-        similarity as a float32 value and two int32 indices, plus the candidate
-        neighbors in float64, if made dense.
+        themselves, twice (the blocks and the matrix they are joined in; three
+        times when the whole matrix is transposed), each similarity as a float32
+        value and two int32 indices, plus the candidate neighbors in float64,
+        if made dense.
 
         Args:
             num_rows (Optional[int]): The rows to compute. Defaults to None, all of them.
@@ -171,18 +288,11 @@ class Similarity:
         Returns:
             int: The estimated bytes.
         """
+        copies = 3 if num_rows is None and self.transpose else 2
         num_rows = self.shape[0] if num_rows is None else num_rows
         kept = self.shape[1] if self.num_neighbors == -1 else self.num_neighbors
         candidates = self.shape[1] * self.X.shape[1] * 8 if self._dense_candidates else 0
-        return 2 * num_rows * kept * 12 + candidates
-
-    def fits_in_memory(self) -> bool:
-        """Whether the whole matrix fits in the memory budget.
-
-        Returns:
-            bool: True if `compute_similarity` can build the whole matrix.
-        """
-        return self.estimate_bytes() <= self.memory_budget()
+        return copies * num_rows * kept * 12 + candidates
 
     def _block_size(self, num_rows: int) -> int:
         """Choose the rows of a block: about `_num_blocks` blocks, of at least
@@ -198,13 +308,11 @@ class Similarity:
         Raises:
             MemoryError: If the rows do not fit in the memory budget.
         """
-        budget, needed = self.memory_budget(), self.estimate_bytes(num_rows)
-        if needed > budget:
-            raise MemoryError(
-                f"{num_rows} x {self.shape[1]} '{self.similarity}' similarities need about "
-                f"{needed / 2 ** 30:.1f} GiB, over the budget of {budget / 2 ** 30:.1f} GiB: "
-                f"keep fewer neighbors, or compute fewer rows at a time."
-            )
+        needed = self.estimate_bytes(num_rows)
+        budget = require_memory(
+            needed, f"{num_rows} rows of {self.description[0].lower()}{self.description[1:]}",
+            hint="keep fewer neighbors, or compute fewer rows at a time"
+        )
 
         # The bytes of a row while it is computed: 
         if self._backend == "similaripy":
@@ -288,6 +396,19 @@ class Similarity:
         """
         X, Y, _ = self._operands
         X = X[rows]
+
+        # Rows without entries have no similarities, and similaripy cannot take them
+        # (its row sums assume there are none): it computes only the others
+        filled = np.flatnonzero(np.diff(X.indptr))
+        if not len(filled):
+            return sp.csr_matrix((len(rows), self.shape[1]), dtype=np.float32)
+        if len(filled) < len(rows):
+            # One row of the block for each row computed, the others empty
+            expand = sp.csr_matrix(
+                (np.ones(len(filled), dtype=np.float32), (filled, np.arange(len(filled)))),
+                shape=(len(rows), len(filled))
+            )
+            return (expand @ self._similaripy_block(rows[filled])).tocsr()
 
         kwargs = {"k": self.num_neighbors, "format_output": "csr", "verbose": False}
         if self.exclude_self:
@@ -460,6 +581,65 @@ class Similarity:
         mean = np.ravel(matrix.mean(axis=0, dtype=np.float64))
         mean_sq = np.ravel(matrix.multiply(matrix).mean(axis=0, dtype=np.float64))
         return (mean_sq - mean ** 2) * n / (n - 1)
+
+
+class ItemFeatures(LazyRows):
+    """The feature vectors of the items (e.g. the visual features), from an
+    `EmbeddingPayload` in the fold's private view: kept on the device if they fit
+    in the memory budget (see `LazyRows`), read row by row from the payload
+    otherwise (e.g. a memory-mapped one), only for the items requested.
+
+    Args:
+        payload (EmbeddingPayload): The features, one row per private item.
+        device (torch.device): The device the features are returned on.
+    """
+
+    def __init__(self, payload: EmbeddingPayload, device: torch.device):
+        self._payload = payload
+        self._device = device
+        self.row_shape = tuple(payload.shape[1:])
+        self.build()
+
+    @property
+    def description(self) -> str:
+        return f"The {(self._payload.shape[0], *self.row_shape)} item features"
+
+    def estimate_bytes(self, num_rows: Optional[int] = None) -> int:
+        """The float32 features of some items.
+
+        Args:
+            num_rows (Optional[int]): The items. Defaults to None, all of them.
+
+        Returns:
+            int: The bytes.
+        """
+        num_rows = self._payload.shape[0] if num_rows is None else num_rows
+        return num_rows * int(np.prod(self.row_shape)) * 4
+
+    def compute_matrix(self) -> Tensor:
+        """Read every feature vector.
+
+        Returns:
+            Tensor: The float32 features on the device, one row per item.
+        """
+        return self._payload.to_tensor(device=self._device)
+
+    def __getitem__(self, items: Tensor) -> Tensor:
+        """The features of some items.
+
+        Args:
+            items (Tensor): Private item indices, of any shape.
+
+        Returns:
+            Tensor: The float32 features, shape `(*items.shape, *row_shape)`.
+        """
+        if self.matrix is not None:
+            return self.matrix[items.to(self._device)]
+
+        # Each distinct item is read once
+        unique, inverse = torch.unique(items.cpu(), return_inverse=True)
+        rows = self._payload.read_rows(unique.tolist())
+        return torch.as_tensor(rows, dtype=torch.float32, device=self._device)[inverse.to(self._device)]
 
 
 class TermWeighting:
@@ -690,3 +870,178 @@ class SparseAdjacency:
             self._value.to(device),
             is_sorted=True,
         )
+
+
+class AdversarialPerturbation:
+    """Adversarial perturbations of some tensors (e.g. embedding tables or item
+    features) that increase a loss, every row within an L2 norm of `eps`: in a
+    single step by FGSM (`fgsm`, as in X. He et al., SIGIR '18), or in `nb_iter`
+    steps by MSAP (`msap`, as in V. W. Anelli et al., FLAIRS '21).
+
+    The loss is given as `loss_fn(deltas, batch)`, the loss of a batch with the
+    tensors perturbed by `deltas`, over some batches: the gradient is the sum of
+    those of the batches, so a large set of examples (e.g. a whole training set,
+    `pairwise_batches`) is attacked a block at a time. The perturbations are
+    constants, never part of the graph of the model.
+
+    Args:
+        eps (float): The largest L2 norm of every row of a perturbation.
+        eps_iter (Optional[float]): The L2 norm of every row of an MSAP step.
+            Defaults to None, `2.5 * eps / nb_iter`.
+        nb_iter (int): Number of MSAP steps. Defaults to 1.
+
+    Raises:
+        ValueError: If `eps` is negative, `eps_iter` is not positive or `nb_iter`
+            is lower than 1.
+    """
+
+    def __init__(self, eps: float, eps_iter: Optional[float] = None, nb_iter: int = 1):
+        if eps < 0:
+            raise ValueError(f"eps must not be negative, got {eps}.")
+        if nb_iter < 1:
+            raise ValueError(f"nb_iter must be at least 1, got {nb_iter}.")
+        if eps_iter is not None and eps_iter <= 0:
+            raise ValueError(f"eps_iter must be positive, got {eps_iter}.")
+
+        self.eps = eps
+        self.nb_iter = nb_iter
+        self.eps_iter = 2.5 * eps / nb_iter if eps_iter is None else eps_iter
+
+    def fgsm(
+        self,
+        tensors: Sequence[Tensor],
+        loss_fn: Callable[[List[Tensor], Any], Tensor],
+        batches: Sequence[Any]
+    ) -> List[Tensor]:
+        """The FGSM perturbations: of norm `eps` along the gradient of the loss,
+        in every row it depends on (zero in the others).
+
+        Args:
+            tensors (Sequence[Tensor]): The tensors to perturb.
+            loss_fn (Callable[[List[Tensor], Any], Tensor]): The loss of a batch,
+                with the tensors perturbed by the given perturbations.
+            batches (Sequence[Any]): The batches the loss is summed over.
+
+        Returns:
+            List[Tensor]: The perturbation of each tensor, of its shape.
+        """
+        grads = self.gradient([torch.zeros_like(t.detach()) for t in tensors], loss_fn, batches)
+        return [self.eps * F.normalize(g, dim=-1) for g in grads]
+
+    def msap(
+        self,
+        tensors: Sequence[Tensor],
+        loss_fn: Callable[[List[Tensor], Any], Tensor],
+        batches: Sequence[Any]
+    ) -> List[Tensor]:
+        """The MSAP perturbations: `nb_iter` steps of norm `eps_iter` along the
+        gradient of the loss at the current perturbations, every row projected
+        back within norm `eps` after each step.
+
+        Args:
+            tensors (Sequence[Tensor]): The tensors to perturb.
+            loss_fn (Callable[[List[Tensor], Any], Tensor]): The loss of a batch,
+                with the tensors perturbed by the given perturbations.
+            batches (Sequence[Any]): The batches the loss is summed over, at
+                every step.
+
+        Returns:
+            List[Tensor]: The perturbation of each tensor, of its shape.
+        """
+        deltas = [torch.zeros_like(t.detach()) for t in tensors]
+        for _ in range(self.nb_iter):
+            grads = self.gradient(deltas, loss_fn, batches)
+            deltas = [
+                self.project(d + self.eps_iter * F.normalize(g, dim=-1))
+                for d, g in zip(deltas, grads)
+            ]
+        return deltas
+
+    def gradient(
+        self,
+        deltas: Sequence[Tensor],
+        loss_fn: Callable[[List[Tensor], Any], Tensor],
+        batches: Sequence[Any]
+    ) -> List[Tensor]:
+        """The gradient of the loss, summed over the batches, with respect to the
+        perturbations, at `deltas`. Computed even where gradients are disabled
+        (e.g. while evaluating), and only with respect to the perturbations.
+
+        Args:
+            deltas (Sequence[Tensor]): The perturbations the gradient is taken at.
+            loss_fn (Callable[[List[Tensor], Any], Tensor]): The loss of a batch,
+                with the tensors perturbed by the given perturbations.
+            batches (Sequence[Any]): The batches the loss is summed over.
+
+        Returns:
+            List[Tensor]: The gradient with respect to each perturbation.
+        """
+        with torch.enable_grad():
+            deltas = [d.detach().requires_grad_() for d in deltas]
+            grads = [torch.zeros_like(d) for d in deltas]
+            for batch in batches:
+                batch_grads = torch.autograd.grad(loss_fn(deltas, batch), deltas, allow_unused=True)
+                for g, batch_g in zip(grads, batch_grads):
+                    if batch_g is not None:
+                        g += batch_g
+        return grads
+
+    def project(self, delta: Tensor) -> Tensor:
+        """Scale every row of `delta` longer than `eps` down to norm `eps`.
+
+        Args:
+            delta (Tensor): A perturbation.
+
+        Returns:
+            Tensor: The perturbation, every row within norm `eps`.
+        """
+        norms = delta.norm(dim=-1, keepdim=True)
+        return delta * torch.where(norms > self.eps, self.eps / norms, torch.ones_like(norms))
+
+    @staticmethod
+    def pairwise_batches(
+        train: sp.spmatrix,
+        batch_size: int,
+        generator: torch.Generator,
+        device: Any = "cpu"
+    ) -> List[Tuple[Tensor, Tensor, Tensor]]:
+        """The BPR triples of a whole training set: every (user, rated item) pair
+        with an unrated item drawn uniformly, in batches of `batch_size` triples.
+        Users who rated every item have no triple.
+
+        Args:
+            train (sp.spmatrix): The (users x items) training interactions.
+            batch_size (int): Triples per batch; the last batch may be smaller.
+            generator (torch.Generator): The CPU generator of the unrated items.
+            device (Any): The device of the triples. Defaults to "cpu".
+
+        Returns:
+            List[Tuple[Tensor, Tensor, Tensor]]: The users, rated items and unrated
+                items of every batch, int64.
+        """
+        train = sp.csr_matrix(train)
+        num_items = train.shape[1]
+
+        # The rated pairs, as sorted `user * num_items + item` keys
+        users, pos = train.nonzero()
+        users, pos = users.astype(np.int64), pos.astype(np.int64)
+        rated = np.sort(users * num_items + pos)
+
+        def is_rated(u: np.ndarray, i: np.ndarray) -> np.ndarray:
+            keys = u * num_items + i
+            found = np.minimum(np.searchsorted(rated, keys), len(rated) - 1)
+            return rated[found] == keys
+
+        # Users who rated every item have no unrated item to draw
+        keep = np.diff(train.indptr)[users] < num_items
+        users, pos = users[keep], pos[keep]
+
+        # Draw the unrated items, again where a rated one came out
+        neg = torch.randint(num_items, (len(users),), generator=generator).numpy()
+        redraw = np.flatnonzero(is_rated(users, neg))
+        while redraw.size:
+            neg[redraw] = torch.randint(num_items, (redraw.size,), generator=generator).numpy()
+            redraw = redraw[is_rated(users[redraw], neg[redraw])]
+
+        triples = [torch.as_tensor(x, dtype=torch.long, device=device) for x in (users, pos, neg)]
+        return list(zip(*(t.split(batch_size) for t in triples)))

@@ -3,14 +3,14 @@ from torch import nn
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GraphBasedRecommender
+from elliot.recommender.base_recommender import GraphBasedMixin, TorchRecommender
 from elliot.recommender.init import xavier_normal_init
 from elliot.recommender.losses import BPRLoss, EmbLoss
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class LightGCN(GraphBasedRecommender):
+class LightGCN(GraphBasedMixin, TorchRecommender):
     """
     LightGCN: Simplifying and Powering Graph Convolution Network for Recommendation
 

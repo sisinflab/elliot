@@ -40,5 +40,10 @@ params_hyperoptimization_fail = {
     "invalid_param_values": generate_param_combinations(
         ["neighborhood"],
         {"neighborhood": [12.5, "invalid", None]}
+    ),
+    # Pretrained weights of a model without pretraining
+    "pretrained_without_pretraining": generate_param_combinations(
+        ["meta"],
+        {"meta": [{"save_pretrained": True}, {"load_pretrained": "weights.pth"}]}
     )
 }

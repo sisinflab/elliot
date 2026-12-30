@@ -1,17 +1,15 @@
-"""Raw data -> canonical payload: turns already-read raw data (a folder listing, a
+"""Raw data -> canonical payload: turns already-read raw data (a `.npy` matrix, a
 parsed JSON dict, a list of KG triples, ...) into one of the canonical payloads (see
 `elliot.dataset.modular_loaders.formats`). Every function here is a pure, in-memory
-transform; reading the raw file/folder itself is `elliot.utils.read.Reader`'s job.
+transform; reading the raw file itself is `elliot.utils.read.Reader`'s job.
 """
 
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 import numpy as np
 import scipy.sparse as sp
 
 from elliot.dataset.modular_loaders.formats import EmbeddingPayload, GraphPayload
 from elliot.utils.enums import Materialization
-from elliot.utils.folder import path_joiner
-from elliot.utils.read import Reader
 
 
 def id_sort_key(entity_id: Any) -> Tuple[int, Any]:
@@ -58,105 +56,48 @@ def public_id_map(ids: Iterable[Any], priority: Optional[Iterable[Any]] = None) 
     return id_map
 
 
-def rows_to_embedding_payload(
-    materialization: Materialization,
+def npy_matrix_to_embedding_payload(
+    matrix: np.ndarray,
+    rows: Dict[Any, int],
     id_map: Dict[Any, int],
-    shape: Optional[Tuple[int, ...]],
-    row_reader: Callable[[Any, Optional[str]], np.ndarray],
+    materialization: Materialization = Materialization.MMAP
 ) -> EmbeddingPayload:
-    """Generic `Materialization` dispatcher for any "one row per id, read on demand"
-    source: `row_reader(entity_id, mmap_mode)` must return the raw row for `entity_id`,
-    honoring `mmap_mode` (`None` for a plain read, `"r"` for a memory-mapped one) when
-    the underlying source supports it (e.g. `Reader.read_npy`).
-
-    `MEMORY` eagerly calls `row_reader` for every id and returns one fully materialized
-    dense matrix. `LAZY`/`MMAP` instead return a `row_loader` that defers each call
-    until a row is actually accessed - `LAZY` with `mmap_mode=None` (a plain read,
-    copied fresh every access, no lingering file handle), `MMAP` with `mmap_mode="r"`
-    (memory-mapped, read-only, backed by the OS page cache across repeated accesses to
-    the same id).
+    """Build an `EmbeddingPayload` from a matrix holding one row per id (as
+    `Reader.read_npy(path, mmap_mode="r", ids=True)` gives it, with `rows`), keeping
+    only the ids of `id_map`, in its order. `MEMORY` copies the rows of those ids into
+    a dense matrix, `LAZY` and `MMAP` give a `row_loader` reading a row only when it is
+    requested, `LAZY` as a fresh copy, `MMAP` as a view of `matrix` (for a
+    memory-mapped one, a read-only view of the file, backed by the OS page cache
+    across repeated accesses).
 
     Args:
-        materialization (Materialization): Materialization strategy controlling
-            whether the payload is fully loaded into memory (`MEMORY`), read on
-            demand (`LAZY`), or memory-mapped on demand (`MMAP`).
-        id_map (Dict[Any, int]): Mapping from a domain id to its row index.
-        shape (Tuple[int, ...], optional): Per-row shape of the payload (excluding
-            the leading id dimension), or None if unknown.
-        row_reader (Callable[[Any, Optional[str]], np.ndarray]): Callable returning
-            the raw row for a given id, honoring `mmap_mode` (`None` for a plain
-            read, `"r"` for a memory-mapped one) when the underlying source supports it.
+        matrix (np.ndarray): The matrix, usually memory-mapped.
+        rows (Dict[Any, int]): The row of the matrix holding each id.
+        id_map (Dict[Any, int]): Mapping from a domain id to its row index in the
+            payload; every id must be in `rows`.
+        materialization (Materialization): Materialization strategy. Defaults to `MMAP`.
 
     Returns:
         EmbeddingPayload: The payload, materialized or on-demand per `materialization`.
     """
+    # The matrix row of each payload row
     row_ids = sorted(id_map, key=id_map.get)
-    full_shape = (len(id_map),) + tuple(shape) if shape else (len(id_map),)
+    source = np.array([rows[entity_id] for entity_id in row_ids], dtype=np.int64)
+    shape = (len(row_ids), *matrix.shape[1:])
 
-    # MEMORY: eagerly read every row into a single dense matrix
+    # MEMORY: copy the rows of the domain, and only them, into memory
     if materialization == Materialization.MEMORY:
-        dense = np.empty(full_shape)
-        for entity_id, row in id_map.items():
-            dense[row] = row_reader(entity_id, None)
-        return EmbeddingPayload(
-            dense=dense, row_ids=row_ids, id_map=dict(id_map), shape=dense.shape
-        )
+        dense = np.array(matrix[source])
+        return EmbeddingPayload(dense=dense, row_ids=row_ids, id_map=dict(id_map), shape=shape)
 
-    # LAZY/MMAP: defer each row read until it's actually accessed
-    mmap_mode = "r" if materialization == Materialization.MMAP else None
-    inverse = {row: entity_id for entity_id, row in id_map.items()}
+    # LAZY/MMAP: read each row only when it is requested
+    copy = materialization == Materialization.LAZY
 
-    def row_loader(
-        row_idx,
-        _inverse=inverse,
-        _reader=row_reader,
-        _mmap_mode=mmap_mode
-    ):
-        return _reader(_inverse[row_idx], _mmap_mode)
+    def row_loader(row_idx, _matrix=matrix, _source=source, _copy=copy):
+        row = _matrix[_source[row_idx]]
+        return np.array(row) if _copy else row
 
-    return EmbeddingPayload(
-        row_loader=row_loader,
-        row_ids=row_ids,
-        id_map=dict(id_map),
-        shape=full_shape
-    )
-
-
-def npy_folder_to_embedding_payload(
-    folder_path: str,
-    id_map: Dict[str, int],
-    shape: Optional[Tuple[int, ...]],
-    materialization: Materialization = Materialization.MMAP,
-    reader: Optional[Reader] = None,
-) -> EmbeddingPayload:
-    """Build an `EmbeddingPayload` from a folder holding one `.npy` file per id (see
-    `Reader.discover_npy_ids`, which a loader uses to build `id_map`/ `shape` ahead of this call).
-    A thin `row_reader` over the shared `rows_to_embedding_payload` dispatch; see that function
-    for how `materialization` is actually handled. Every actual file read goes through `reader`
-    (a fresh, default `Reader` if the caller doesn't already have one).
-
-    Args:
-        folder_path (str): Path to the folder holding one `.npy` file per id
-            (filename stem = id).
-        id_map (Dict[str, int]): Mapping from a domain id to its row index.
-        shape (Tuple[int, ...], optional): Per-row shape of the payload (excluding
-            the leading id dimension), or None if unknown.
-        materialization (Materialization): Materialization strategy controlling
-            whether the payload is fully loaded into memory (`MEMORY`), read on
-            demand (`LAZY`), or memory-mapped on demand (`MMAP`). Defaults to `MMAP`.
-        reader (Reader, optional): Reader instance used for the actual file access.
-            Defaults to None, building a fresh default one.
-
-    Returns:
-        EmbeddingPayload: The payload, materialized or on-demand per `materialization`.
-    """
-    # Fall back to a fresh default Reader if the caller doesn't already have one
-    reader = reader or Reader()
-
-    def row_reader(entity_id, mmap_mode, _folder=folder_path, _reader=reader):
-        return _reader.read_npy(path_joiner(_folder, f"{entity_id}.npy"), mmap_mode=mmap_mode)
-
-    return rows_to_embedding_payload(materialization, id_map, shape, row_reader)
+    return EmbeddingPayload(row_loader=row_loader, row_ids=row_ids, id_map=dict(id_map), shape=shape)
 
 
 def feature_map_to_sparse(
@@ -194,8 +135,8 @@ def feature_map_to_sparse(
 def raw_feature_map_to_embedding_payload(feature_map: Dict[Any, List[Any]], items: Iterable[Any]) -> EmbeddingPayload:
     """Build a categorical multi-hot `EmbeddingPayload` from a raw `dict[id -> list[feature
     id]]` whose feature ids are not yet a contiguous `0..n` column index (this function
-    assigns that index itself) - the shape produced by `ItemAttributes`, `ChainedKG`,
-    `KAHFMLoader` and `KGFlexLoader` alike, whichever raw KG/attribute format each reads.
+    assigns that index itself) - the shape produced by `ItemAttributes`, `ChainedKG`
+    and `KGFlexLoader` alike, whichever raw KG/attribute format each reads.
 
     Args:
         feature_map (Dict[Any, List[Any]]): Mapping from an id to its list of (not

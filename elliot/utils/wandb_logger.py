@@ -329,6 +329,9 @@ def log_hyperopt_trial(
             val_epochs = trend.get("val_epochs", [])
             val_losses = trend.get("val_loss", [])
             val_metrics = trend.get("val_metric", [])
+            val_variant_metrics = trend.get("val_variant_metrics") or {}
+            pretrain_epochs = trend.get("pretrain_epochs") or []
+            pretrain_losses = trend.get("pretrain_loss") or []
             trend_metric_name = trend.get("val_metric_name") or metric_label
 
             train_map = {}
@@ -339,16 +342,36 @@ def log_hyperopt_trial(
 
             val_loss_map = {}
             val_metric_map = {}
+            variant_map = {}
             for idx in range(max(len(val_epochs), len(val_losses), len(val_metrics))):
                 step = int(val_epochs[idx]) if idx < len(val_epochs) and val_epochs[idx] is not None else idx + 1
                 if idx < len(val_losses) and val_losses[idx] is not None:
                     val_loss_map[step] = _sanitize(val_losses[idx])
                 if idx < len(val_metrics) and val_metrics[idx] is not None:
                     val_metric_map[step] = _sanitize(val_metrics[idx])
+                for label, values in val_variant_metrics.items():
+                    if idx < len(values) and values[idx] is not None:
+                        variant_map.setdefault(step, {})[label] = _sanitize(values[idx])
 
-            all_steps = sorted(set(train_map.keys()) | set(val_loss_map.keys()) | set(val_metric_map.keys()))
+            # Pretraining epochs are numbered apart: they share the steps of the training
+            # ones, with their own x axis
+            pretrain_map = {
+                int(epoch): _sanitize(loss)
+                for epoch, loss in zip(pretrain_epochs, pretrain_losses) if loss is not None
+            }
+            if pretrain_map:
+                wandb.define_metric("pretrain/epoch")
+                wandb.define_metric("pretrain/loss", step_metric="pretrain/epoch")
+
+            all_steps = sorted(
+                set(train_map.keys()) | set(val_loss_map.keys()) | set(val_metric_map.keys())
+                | set(variant_map.keys()) | set(pretrain_map.keys())
+            )
             for step in all_steps:
                 point = {}
+                if step in pretrain_map:
+                    point["pretrain/epoch"] = step
+                    point["pretrain/loss"] = pretrain_map[step]
                 if step in train_map:
                     point["train/loss"] = train_map[step]
                 if step in val_loss_map:
@@ -358,6 +381,8 @@ def log_hyperopt_trial(
                         point[f"validation/{trend_metric_name}"] = val_metric_map[step]
                     else:
                         point["validation/metric"] = val_metric_map[step]
+                for label, value in variant_map.get(step, {}).items():
+                    point[f"validation/{label}/{trend_metric_name or 'metric'}"] = value
 
                 point.update(_collect_system_metrics())
                 if point:

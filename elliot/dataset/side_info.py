@@ -3,13 +3,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from elliot.dataset.modular_loaders.cache import SideInformation
-from elliot.dataset.modular_loaders.remap import (
-    remap_embedding_payload,
-    remap_graph_payload,
-    remap_pair_payload,
-    remap_text_payload,
-)
-from elliot.dataset.modular_loaders.formats import EmbeddingPayload, GraphPayload, TextPayload
+from elliot.dataset.modular_loaders.formats import Payload
 from elliot.dataset.samplers.base_data import build_dataloader
 from elliot.utils.enums import EntityAxis
 from elliot.utils.registry import sampler_registry
@@ -79,7 +73,7 @@ class FoldSideInfo:
 
     def get(self, name: str) -> Dict[str, Any]:
         """Return this loader's payload, remapped into *this fold's* private-id view
-        (see `_to_private_view()`/`elliot.dataset.modular_loaders.remap`) and cached
+        (see `_to_private_view()`/the payloads' `remap`) and cached
         here so a second request skips even that.
 
         Args:
@@ -158,8 +152,8 @@ class FoldSideInfo:
 
     def _to_private_view(self, name: str, key: str, payload: Any) -> Any:
         """Remap one named payload of loader `name` into this fold's private-id view,
-        dispatching on the payload's declared `entity_axis` (see
-        `elliot.dataset.modular_loaders.remap`).
+        dispatching on the payload's declared `entity_axis` (see the payloads' `remap`/
+        `remap_pairs` in `elliot.dataset.modular_loaders.formats`).
 
         Args:
             name (str): Name of the registered loader.
@@ -181,16 +175,12 @@ class FoldSideInfo:
 
         # (user, item)-pair-indexed: both axes remap together
         if axis is EntityAxis.PAIR:
-            return remap_pair_payload(payload, self._u_map, self._i_map)
+            return payload.remap_pairs(self._u_map, self._i_map)
 
         # Single-axis (user- or item-indexed): remap via the matching inverse mapping
         mapping = self._u_map_inv if axis is EntityAxis.USER else self._i_map_inv
-        if isinstance(payload, EmbeddingPayload):
-            return remap_embedding_payload(payload, mapping)
-        if isinstance(payload, TextPayload):
-            return remap_text_payload(payload, mapping)
-        if isinstance(payload, GraphPayload):
-            return remap_graph_payload(payload, mapping)
+        if isinstance(payload, Payload):
+            return payload.remap(mapping)
 
         raise TypeError(
             f"Payload '{key}' of loader '{name}' is declared {axis.name}-indexed, but its "

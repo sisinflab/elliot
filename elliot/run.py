@@ -226,7 +226,8 @@ def run_experiment(config_path: str = "", config_overrides: Optional[List[str]] 
                 # touch side info again regardless, so its share of every loader it
                 # declared is released here unconditionally.
                 if loader.side_information:
-                    for loader_name in model.loaders:
+                    # From the class: the model is not built if it errored out early
+                    for loader_name in model_registry.get_class(model_name).loaders:
                         if loader_name in loader.side_information:
                             loader.side_information.marked_as_done(loader_name)
 

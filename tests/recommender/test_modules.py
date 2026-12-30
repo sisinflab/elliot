@@ -1,15 +1,22 @@
 from types import SimpleNamespace
 import pytest
 import numpy as np
+import psutil
 import scipy.sparse as sp
 import similaripy
 from sklearn.metrics import pairwise_distances
 from sklearn.metrics.pairwise import cosine_similarity
 
-from elliot.recommender import modules
-from elliot.recommender.modules import BM25, TFIDF, Similarity
+import torch
 
-from tests.recommender import params_similarity_fail as p_sim, params_bm25_fail as p_bm25
+from elliot.dataset.modular_loaders.formats import EmbeddingPayload
+from elliot.recommender.modules import BM25, TFIDF, AdversarialPerturbation, ItemFeatures, Similarity
+
+from tests.recommender import (
+    params_similarity_fail as p_sim,
+    params_bm25_fail as p_bm25,
+    params_perturbation_fail as p_pert
+)
 
 X = sp.random(20, 8, density=0.4, format="csr", dtype=np.float32, random_state=42)
 Y = sp.random(6, 8, density=0.4, format="csr", dtype=np.float32, random_state=7)
@@ -50,7 +57,8 @@ def similaripy_reference(X, Y=None, similarity="cosine"):
 
 
 def set_budget(monkeypatch, budget):
-    monkeypatch.setattr(Similarity, "memory_budget", lambda self: budget)
+    """Make the memory budget, half the memory available, `budget` bytes."""
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=2 * budget))
 
 
 class TestSimilarity:
@@ -134,6 +142,16 @@ class TestSimilarity:
 
         assert np.allclose(blocks, single)
 
+    @pytest.mark.parametrize("similarity", ["cosine", "asym", "dot", "jaccard", "dice", "tversky", "rp3beta"])
+    def test_rows_without_entries_have_no_similarities(self, similarity):
+        # Two rows without entries at the end, all in one block of similaripy
+        X_tail = sp.vstack([X, sp.csr_matrix((2, 8), dtype=np.float32)]).tocsr()
+
+        sim = compute(X_tail, similarity=similarity, num_neighbors=3)
+
+        assert not sim[20:].any()
+        assert np.allclose(sim[:20, :20], compute(X, similarity=similarity, num_neighbors=3))
+
     @pytest.mark.parametrize("similarity", ["cosine", "euclidean", "hamming"])
     @pytest.mark.parametrize("candidates", [None, Y])
     def test_rows_match_matrix(self, similarity, candidates):
@@ -206,11 +224,6 @@ class TestSimilarity:
         assert dense - sparse == 6 * 8 * 8
         assert products == dense
 
-    def test_memory_budget_is_half_available(self, monkeypatch):
-        monkeypatch.setattr(modules.psutil, "virtual_memory", lambda: SimpleNamespace(available=1001))
-
-        assert Similarity(X).memory_budget() == 500
-
     def test_fits_in_memory(self, monkeypatch):
         backend = Similarity(X)
 
@@ -219,6 +232,54 @@ class TestSimilarity:
 
         set_budget(monkeypatch, backend.estimate_bytes() - 1)
         assert not backend.fits_in_memory()
+
+    def test_build_keeps_matrix_that_fits(self):
+        backend = Similarity(X, num_neighbors=3)
+
+        assert backend.build() is backend.matrix
+        assert np.allclose(backend.matrix.toarray(), backend.compute_similarity().toarray())
+
+    def test_build_leaves_rows_on_demand(self, monkeypatch):
+        backend = Similarity(X, num_neighbors=3)
+        set_budget(monkeypatch, backend.estimate_bytes() - 1)
+
+        assert backend.build() is None and backend.matrix is None
+
+    @pytest.mark.parametrize("fits", [True, False])
+    @pytest.mark.parametrize("dense", [False, True])
+    def test_get_rows(self, monkeypatch, fits, dense):
+        backend = Similarity(X, Y, similarity="cosine")
+        expected = backend.compute_similarity().toarray()[[5, 0, 19, 5]]
+        set_budget(monkeypatch, backend.estimate_bytes() + (2 ** 20 if fits else -1))
+        backend.build()
+
+        rows = backend.get_rows(np.array([5, 0, 19, 5]), dense=dense)
+
+        assert isinstance(rows, np.ndarray) == dense
+        assert np.allclose(rows if dense else rows.toarray(), expected)
+
+    def test_transposed_matrix(self):
+        backend = Similarity(X, num_neighbors=3, transpose=True)
+        backend.build()
+        expected = backend.compute_similarity().toarray()
+
+        assert np.allclose(backend.matrix.toarray(), expected.T)
+        # Rows are still those of the similarity matrix
+        assert np.allclose(backend.get_rows(np.array([2, 7])).toarray(), expected[[2, 7]])
+
+    def test_transposed_matrix_counts_its_copy(self):
+        rows = Similarity(X, num_neighbors=3).estimate_bytes()
+
+        assert Similarity(X, num_neighbors=3, transpose=True).estimate_bytes() == rows * 3 // 2
+
+    @pytest.mark.parametrize("num_neighbors", [-1, 3])
+    def test_l1_normalized_rows(self, num_neighbors):
+        raw = compute(X, similarity="cosine", num_neighbors=num_neighbors)
+        sim = compute(X, similarity="cosine", num_neighbors=num_neighbors, l1_normalize=True)
+        sums = raw.sum(axis=1, keepdims=True)
+
+        assert np.allclose(sim * sums, raw, atol=1e-6)
+        assert np.allclose(sim.sum(axis=1)[sums.ravel() > 0], 1)
 
     @pytest.mark.parametrize("left", [X, X_sparse[:, :8], sp.csr_matrix((0, 8), dtype=np.float32)])
     def test_matches_product(self, left):
@@ -251,6 +312,49 @@ class TestSimilarityFailures:
 
         # A few rows still fit
         assert backend.compute_rows([0, 1]).shape == (2, 20)
+
+    def test_transposed_over_budget(self, monkeypatch):
+        backend = Similarity(X, num_neighbors=3, transpose=True)
+        set_budget(monkeypatch, backend.estimate_bytes() - 1)
+
+        # Its rows cannot be computed on demand
+        with pytest.raises(MemoryError):
+            backend.build()
+        assert backend.matrix is None
+
+
+# 4 items with 3 features, read by rows through a loader
+features = np.arange(12, dtype=np.float32).reshape(4, 3)
+read_rows = []
+
+
+def features_payload():
+    read_rows.clear()
+    return EmbeddingPayload(
+        shape=features.shape,
+        row_loader=lambda i: read_rows.append(i) or features[i],
+        row_ids=list(range(4))
+    )
+
+
+class TestItemFeatures:
+
+    @pytest.mark.parametrize("fits", [True, False])
+    def test_features(self, monkeypatch, fits):
+        set_budget(monkeypatch, features.nbytes + (0 if fits else -1))
+        item_features = ItemFeatures(features_payload(), torch.device("cpu"))
+        items = torch.tensor([[3, 1], [1, 0]])
+
+        assert (item_features.matrix is not None) == fits
+        assert torch.equal(item_features[items], torch.from_numpy(features[items.numpy()]))
+
+    def test_reads_each_requested_item_once(self, monkeypatch):
+        set_budget(monkeypatch, features.nbytes - 1)
+        item_features = ItemFeatures(features_payload(), torch.device("cpu"))
+
+        item_features[torch.tensor([3, 1, 3])]
+
+        assert sorted(read_rows) == [1, 3]
 
 
 class TestTfIdf:
@@ -294,3 +398,94 @@ class TestBM25Failures:
     def test_invalid_params(self, params):
         with pytest.raises(ValueError):
             BM25(**params)
+
+
+# A loss linear in the perturbation of the rows 0, 1 and 3 of a table: its gradient,
+# `weights`, does not depend on the perturbation
+table = torch.zeros(5, 4)
+weights = torch.tensor([[3.0, 4.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0] * 4, [1.0, 1.0, 1.0, 1.0], [0.0] * 4])
+rows_batches = [torch.tensor([0, 1]), torch.tensor([3])]
+
+
+def linear_loss(deltas, rows):
+    return (weights[rows] * (table[rows] + deltas[0][rows])).sum()
+
+
+class TestAdversarialPerturbation:
+
+    def test_fgsm_follows_the_gradient(self):
+        delta, = AdversarialPerturbation(eps=0.5).fgsm([table], linear_loss, rows_batches)
+
+        assert torch.allclose(delta, 0.5 * torch.nn.functional.normalize(weights, dim=-1))
+
+    def test_rows_without_gradient_stay_unperturbed(self):
+        delta, = AdversarialPerturbation(eps=0.5).fgsm([table], linear_loss, rows_batches)
+
+        assert torch.allclose(delta.norm(dim=-1), torch.tensor([0.5, 0.5, 0.0, 0.5, 0.0]))
+
+    def test_gradient_sums_the_batches(self):
+        perturbation = AdversarialPerturbation(eps=0.5)
+        deltas = [torch.zeros_like(table)]
+
+        split = perturbation.gradient(deltas, linear_loss, rows_batches)[0]
+        whole = perturbation.gradient(deltas, linear_loss, [torch.tensor([0, 1, 3])])[0]
+
+        assert torch.allclose(split, whole)
+        assert torch.allclose(split, weights)
+
+    def test_gradient_without_grad_mode(self):
+        with torch.no_grad():
+            grad, = AdversarialPerturbation(eps=0.5).gradient([torch.zeros_like(table)], linear_loss, rows_batches)
+
+        assert torch.allclose(grad, weights)
+
+    @pytest.mark.parametrize("nb_iter", [1, 3, 10])
+    def test_msap_within_budget(self, nb_iter):
+        delta, = AdversarialPerturbation(eps=0.5, nb_iter=nb_iter).msap([table], linear_loss, rows_batches)
+
+        assert (delta.norm(dim=-1) <= 0.5 + 1e-6).all()
+
+    def test_msap_reaches_fgsm_along_a_constant_gradient(self):
+        perturbation = AdversarialPerturbation(eps=0.5, nb_iter=4)
+
+        msap, = perturbation.msap([table], linear_loss, rows_batches)
+        fgsm, = perturbation.fgsm([table], linear_loss, rows_batches)
+
+        assert torch.allclose(msap, fgsm, atol=1e-6)
+
+    def test_msap_steps(self):
+        # Steps too short to reach the budget: their norms add up
+        delta, = AdversarialPerturbation(eps=0.5, eps_iter=0.1, nb_iter=3).msap([table], linear_loss, rows_batches)
+
+        assert torch.allclose(delta.norm(dim=-1), torch.tensor([0.3, 0.3, 0.0, 0.3, 0.0]))
+
+    def test_default_eps_iter(self):
+        assert AdversarialPerturbation(eps=0.4, nb_iter=10).eps_iter == pytest.approx(0.1)
+
+    def test_project_keeps_short_rows(self):
+        delta = torch.tensor([[0.3, 0.4], [3.0, 4.0], [0.0, 0.0]])
+
+        projected = AdversarialPerturbation(eps=1.0).project(delta)
+
+        assert torch.allclose(projected, torch.tensor([[0.3, 0.4], [0.6, 0.8], [0.0, 0.0]]))
+
+    def test_pairwise_batches(self):
+        train = sp.random(30, 12, density=0.3, format="csr", random_state=3)
+        train.data[:] = 1
+        # A user who rated every item has no triple
+        train = sp.vstack([train, sp.csr_matrix(np.ones((1, 12)))]).tocsr()
+
+        batches = AdversarialPerturbation.pairwise_batches(train, 16, torch.Generator().manual_seed(0))
+        users, pos, neg = (np.array(torch.cat(t)) for t in zip(*batches))
+
+        assert all(len(b[0]) <= 16 for b in batches)
+        assert sorted(zip(users, pos)) == sorted(zip(*train[:30].nonzero()))
+        assert (np.asarray(train[users, neg]).ravel() == 0).all()
+
+
+class TestAdversarialPerturbationFailures:
+
+    @pytest.mark.parametrize("params", p_pert["invalid"])
+    def test_invalid_params(self, params):
+        with pytest.raises(ValueError):
+            AdversarialPerturbation(**params)

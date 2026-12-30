@@ -2,9 +2,10 @@ import pytest
 import logging
 from itertools import product
 import numpy as np
+import hyperopt
 from hyperopt import STATUS_OK, STATUS_FAIL
 
-from elliot.hyperoptimization import HyperOptEngine
+from elliot.hyperoptimization import HyperOptEngine, hyperopt_rstate
 from elliot.hyperoptimization.engine import build_hyperopt_space, OPT_ALGORITHMS
 from elliot.namespace import build_namespace
 from elliot.utils.enums import OptimizationAlgorithm
@@ -204,6 +205,17 @@ class TestHyperOptEngine:
         assert STATUS_OK in statuses
         assert tuning.best_params["neighborhood"] == 10
         assert tuning.best_trial["result"]["status"] == STATUS_OK
+
+    @pytest.mark.parametrize("version, expected", [
+        ("0.2.5", np.random.RandomState),  # `fmin` draws its seeds with `randint`
+        ("0.2.7", np.random.Generator),
+        ("0.3.0", np.random.Generator),
+    ])
+    def test_random_state_matches_the_hyperopt_version(self, monkeypatch, version, expected):
+        monkeypatch.setattr(hyperopt, "__version__", version)
+
+        assert isinstance(hyperopt_rstate(np.random.default_rng(42)), expected)
+        assert hyperopt_rstate(None) is None
 
 
 class TestHyperOptEngineFailures:

@@ -18,6 +18,11 @@ class MetaConfig(BaseConfig):
     Attributes:
         restore (bool): Whether to restore a previous training state. Defaults to False.
         save_weights (bool): Whether to save model weights after training. Defaults to False.
+        save_pretrained (bool): Whether to save the weights of a model with a pretraining
+            (e.g. AMF, IRGAN) once pretrained, before its training. Defaults to False.
+        load_pretrained (str, optional): Weights of the model saved by Elliot
+            (`save_pretrained`) to start its training from, its pretraining skipped.
+            Defaults to None.
         save_recs (bool): Whether to save generated recommendations. Defaults to False.
         verbose (bool): Enable verbose logging. Defaults to True.
         validation_metric (str): Metric used for validation (automatically set if not provided).
@@ -36,6 +41,8 @@ class MetaConfig(BaseConfig):
 
     restore: bool = False
     save_weights: bool = False
+    save_pretrained: bool = False
+    load_pretrained: Optional[str] = None
     save_recs: bool = False
     verbose: bool = True
     validation_metric: str = ""
@@ -60,6 +67,21 @@ class MetaConfig(BaseConfig):
         if self.optimize_internal_loss and self.optimization_target is None:
             self.optimization_target = "internal_loss"
         self.optimization_target = self.optimization_target or "validation_metric"
+        return self
+
+    @model_validator(mode="after")
+    def validate_pretrained(self) -> "MetaConfig":
+        """Check that the pretrained weights are loaded only when the model is
+        trained, and not saved again.
+
+        Returns:
+            MetaConfig: The object itself.
+        """
+        if self.load_pretrained is not None:
+            if self.restore:
+                raise ValueError("`load_pretrained` starts a training: it cannot be combined with `restore`.")
+            if self.save_pretrained:
+                raise ValueError("`load_pretrained` skips the pretraining: there is nothing to `save_pretrained`.")
         return self
 
 

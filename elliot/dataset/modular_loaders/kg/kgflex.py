@@ -14,11 +14,11 @@ from elliot.utils.registry import side_info_registry
     entity_axis={"item_features": EntityAxis.ITEM}
 )
 class KGFlexLoader(AbstractLoader):
-    """Categorical item features from raw KG triples, like `KAHFMLoader`, but also
-    mines 2-hop path features: every `(predicate_x, predicate_y, object_y)` path
-    reached via an item's first-hop object into a second KG (`second_hop`) becomes an
-    extra feature id, unioned with the 1-hop features into the same `item_features`
-    payload.
+    """Categorical item features from raw KG triples: every `(predicate, object)` pair
+    of a mapped item becomes a feature id. With `second_hop`, it also mines 2-hop path
+    features: every `(predicate_x, predicate_y, object_y)` path reached via an item's
+    first-hop object into a second KG becomes an extra feature id, unioned with the
+    1-hop features into the same `item_features` payload.
     """
 
     mapping: str

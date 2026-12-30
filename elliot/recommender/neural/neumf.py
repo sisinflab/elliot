@@ -11,13 +11,13 @@ from torch import nn
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.init import normal_init
-from elliot.recommender.base_recommender import GeneralRecommender
+from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.layers import MLP
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class NeuMF(GeneralRecommender):
+class NeuMF(TorchRecommender):
     """
     Neural Collaborative Filtering
 

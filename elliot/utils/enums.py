@@ -69,9 +69,11 @@ class EvalTarget(Enum):
 
 
 class ModelType(Enum):
-    BASE = 1
+    ITERATIVE = 1
     TRADITIONAL = 2
-    GENERAL = 3
+    GRADIENT = 3
+    PRETRAIN = 4
+    GAN = 5
 
 
 class SearchSpace(Enum):

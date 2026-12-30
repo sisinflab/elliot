@@ -10,13 +10,13 @@ from tqdm import tqdm
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import BaseRecommender
-from elliot.recommender.init import normal_init
+from elliot.recommender.base_recommender import NumpyRecommender
+from elliot.recommender.init import uniform_init
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class NonNegMF(BaseRecommender):
+class NonNegMF(NumpyRecommender):
     """
     Non-Negative Matrix Factorization
 
@@ -58,7 +58,8 @@ class NonNegMF(BaseRecommender):
         super().__init__(params, seed, interactions, *args, **kwargs)
 
         self._i_train = self._interactions.get_dict(private=True)
-        self._global_mean = np.mean(self._interactions.sparse_ratings)
+        # Mean of the observed ratings only (np.mean of a sparse matrix counts its zeros)
+        self._global_mean = self._interactions.sparse_ratings.data.mean()
 
         # Embeddings
         self._user_factors = np.empty((self._num_users, self.factors), dtype=np.float32)
@@ -69,9 +70,10 @@ class NonNegMF(BaseRecommender):
         # Init embedding weights
         self.modules = [self._user_factors, self._item_factors, self._user_bias, self._item_bias]
         self.bias = [self._user_bias, self._item_bias]
-        self.apply(normal_init)
+        # Non-negative factors: the multiplicative updates keep their sign
+        self.apply(uniform_init, low=0.0, high=0.1)
 
-        self.params_to_save = ['_user_bias', '_item_bias', '_user_embeddings', '_item_embeddings']
+        self.params_to_save = ['_user_bias', '_item_bias', '_user_factors', '_item_factors']
 
     def train_step(self, *args):
         # (re)initialize nums and denominators to zero

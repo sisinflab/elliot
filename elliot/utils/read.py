@@ -2,8 +2,9 @@
 Module description:
 
 """
-from typing import Any, Callable, Dict, Literal, List, Optional, Set, Tuple, Union, cast
+from typing import Any, Callable, Dict, Literal, List, Optional, Tuple, Union, cast
 from ast import literal_eval
+from collections import Counter
 from logging import LoggerAdapter
 import fnmatch
 import csv
@@ -632,30 +633,27 @@ class Reader:
 
     def read_model(
         self,
-        read_folder: str,
-        model_name: str,
-        **kwargs: Any
+        path: str,
+        ext: Optional[List[str]] = None
     ) -> Any:
-        """Read a model from the specified folder and with the provided name.
+        """Read a model saved by Elliot (`Writer.write_model`) from its path (see
+        `elliot.utils.model_file_name` for the name it is written with).
 
         Args:
-            read_folder (str): Path to the folder containing the model.
-            model_name (str): The name of the model whose weights need to be loaded.
-            **kwargs (Any): Additional keyword arguments passed to the `read_folder` method.
+            path (str): Path to the model file.
+            ext (List[str], optional): Accepted file extensions. Defaults to None (any).
 
         Returns:
             Any: The loaded model object with its weights restored.
 
         Raises:
-            FileNotFoundError: If the file is not found in the specified folder.
-            ValueError: If more than one file matches the model name.
-            RuntimeError: If there is an error while loading the model.
+            FileNotFoundError: If the file does not exist.
+            ValueError: If the file extension is not accepted.
         """
-        name = f"best-weights-{model_name}"
-        path = self.find_file(read_folder, name, **kwargs)
-
-        if not path:
-            raise FileNotFoundError(f"Model file '{name}' not found in folder '{read_folder}'")
+        if not is_file(path):
+            raise FileNotFoundError(f"Model file '{path}' not found")
+        if ext is not None and file_ext(path).lower() not in ext:
+            raise ValueError(f"Model file '{path}' has none of the accepted extensions {ext}")
 
         model = torch.load(path)
 
@@ -761,64 +759,49 @@ class Reader:
     def read_npy(
         self,
         path: str,
-        mmap_mode: Optional[Literal["r"]] = None
-    ) -> np.ndarray:
-        """Load a single `.npy` file.
+        mmap_mode: Optional[Literal["r"]] = None,
+        ids: bool = False
+    ) -> Union[np.ndarray, Tuple[np.ndarray, Dict[str, int]]]:
+        """Load a `.npy` array, optionally with the row of each id of a matrix holding
+        one row per id.
 
         With `mmap_mode=None` (the default), the file is fully read into a fresh
-        in-memory array - what `Materialization.LAZY`/`MEMORY` callers want: a plain,
-        writable `ndarray` with no lingering open file handle. With `mmap_mode="r"`
-        (what `Materialization.MMAP` callers pass), the array is memory-mapped instead:
-        `numpy` pages its data in from disk on access rather than copying it all in
-        upfront here, and repeated reads of the same file benefit from the OS page
-        cache instead of re-reading from disk every time - at the cost of a read-only
-        array backed by an open file handle for as long as it's referenced.
+        in-memory array. With `mmap_mode="r"`, the array is memory-mapped instead.
+
+        With `ids`, the ids come from the matrix's ids file one per line, line `k` 
+        naming row `k`, each kept as the string it is, like every public id.
 
         Args:
             path (str): Path to the `.npy` file.
             mmap_mode (Literal["r"], optional): Forwarded to `numpy.load`'s `mmap_mode`. None
                 (default) reads the file fully; `"r"` memory-maps it read-only.
+            ids (bool): Whether to also read the row of each id. Defaults to False.
 
         Returns:
-            np.ndarray: The loaded (or memory-mapped) array.
+            Union[np.ndarray, Tuple[np.ndarray, Dict[str, int]]]: The loaded (or
+                memory-mapped) array; with `ids`, also the row of the matrix holding each id.
+
+        Raises:
+            ValueError: With `ids`, if the ids file does not name every row exactly
+                once, or names an empty id.
         """
-        return np.load(path, mmap_mode=mmap_mode)
+        matrix = np.load(path, mmap_mode=mmap_mode)
+        if not ids:
+            return matrix
 
-    def peek_npy_shape(self, path: str) -> Tuple[int, ...]:
-        """Sniff the shape of a `.npy` array via a memory-mapped read, without loading
-        its data into memory -- useful for cheap id-discovery passes that need to know a
-        feature's dimensionality ahead of the (potentially much larger) actual load.
+        num_rows = matrix.shape[0]
+        ids_path = f"{path[:-len(".npy")] if path.lower().endswith(".npy") else path}_ids.tsv"
 
-        Args:
-            path (str): Path to the `.npy` file.
+        ids = self.read_lines(ids_path, parse_fn=lambda line: line.rstrip("\r"))
 
-        Returns:
-            Tuple[int, ...]: The array's shape.
-        """
-        return np.load(path, mmap_mode="r").shape
+        if len(ids) != num_rows:
+            raise ValueError(f"'{ids_path}' names {len(ids)} rows, but '{path}' has {num_rows}.")
+        if "" in ids:
+            raise ValueError(f"'{ids_path}' names an empty id, on line {ids.index('') + 1}.")
 
-    def discover_npy_ids(
-        self, folder_path: Optional[str]
-    ) -> Tuple[Set[str], Dict[str, int], Optional[Tuple[int, ...]]]:
-        """List a folder holding one `.npy` file per id (filename stem = id, kept as
-        the string it is, like every public id).
-
-        Returns the id set, an `id -> row index` map (row order = sorted id order), and
-        the per-id array shape, sniffed via `peek_npy_shape` so id-discovery never pulls
-        the actual data into memory. Returns `(set(), {}, None)` when `folder_path` is
-        falsy.
-
-        Args:
-            folder_path (str, optional): Path to the folder of `.npy` files.
-
-        Returns:
-            Tuple[Set[str], Dict[str, int], Optional[Tuple[int, ...]]]: `(ids, id_map, shape)`.
-        """
-        if not folder_path:
-            return set(), {}, None
-
-        files = self.read_folder(folder_path)
-        ids = {file_name(f) for f in files}
-        id_map = {entity_id: idx for idx, entity_id in enumerate(sorted(ids))}
-        shape = self.peek_npy_shape(files[0]) if files else None
-        return ids, id_map, shape
+        rows = {entity_id: row for row, entity_id in enumerate(ids)}
+        if len(rows) != len(ids):
+            duplicates = sorted(i for i, count in Counter(ids).items() if count > 1)
+            raise ValueError(f"'{ids_path}' names some ids more than once (e.g. {duplicates[:5]}).")
+        
+        return matrix, rows

@@ -2,7 +2,6 @@ from .abstract_loader import AbstractLoader
 from .generic import ItemAttributes, ItemItem, UserUser
 from .kg import (
     ChainedKG,
-    KAHFMLoader,
     KGFlexLoader,
     KGTriplesLoader,
 )
@@ -20,7 +19,6 @@ __all__ = [
     "ItemItem",
     "UserUser",
     "ChainedKG",
-    "KAHFMLoader",
     "KGFlexLoader",
     "KGTriplesLoader",
     "InteractionsTextualAttributes",

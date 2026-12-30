@@ -9,13 +9,13 @@ from torch import nn
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GeneralRecommender
+from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.init import xavier_uniform_init
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class FunkSVD(GeneralRecommender):
+class FunkSVD(TorchRecommender):
     # Model hyperparameters
     factors: int = 10
     learning_rate: float = 0.001
@@ -40,7 +40,7 @@ class FunkSVD(GeneralRecommender):
 
         # Loss and optimizer
         self.loss = nn.MSELoss()
-        self.optimizer = torch.optim.SGD(self.parameters(), lr=self.learning_rate)
+        self.optimizer = torch.optim.Adam(self.parameters(), lr=self.learning_rate)
 
         # Sampler configuration
         self.sampler_config = {
@@ -67,16 +67,17 @@ class FunkSVD(GeneralRecommender):
 
         output = self.forward(user, pos)
 
+        # L2 of the batch's embeddings, averaged over the batch like the loss
         reg = (
             self.lambda_weights * (
-                self.user_mf_embedding.weight.pow(2).sum() +
-                self.item_mf_embedding.weight.pow(2).sum()
+                self.user_mf_embedding.weight[user].pow(2).sum() +
+                self.item_mf_embedding.weight[pos].pow(2).sum()
             ) +
             self.lambda_bias * (
-                self.user_bias_embedding.weight.pow(2).sum() +
-                self.item_bias_embedding.weight.pow(2).sum()
+                self.user_bias_embedding.weight[user].pow(2).sum() +
+                self.item_bias_embedding.weight[pos].pow(2).sum()
             )
-        )
+        ) / len(user)
         loss = self.loss(label.float(), output) + reg
 
         return loss

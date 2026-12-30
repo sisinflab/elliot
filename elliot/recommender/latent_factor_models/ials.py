@@ -11,13 +11,13 @@ from tqdm import tqdm
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import BaseRecommender
+from elliot.recommender.base_recommender import NumpyRecommender
 from elliot.recommender.init import normal_init
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class iALS(BaseRecommender):
+class iALS(NumpyRecommender):
     """
     Simple Matrix Factorization class
     """

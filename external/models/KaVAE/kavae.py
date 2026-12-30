@@ -14,7 +14,7 @@ from elliot.recommender import BaseRecommenderModel
 from elliot.recommender.base_recommender_model import init_charger
 from .kavae_model import KnowledgeAwareVariationalAutoEncoder
 from elliot.utils.write import store_recommendation
-from elliot.recommender.knowledge_aware.kaHFM_batch.tfidf_utils import TFIDF
+from elliot.recommender.knowledge_aware.kahfm_embeddings.tfidf_utils import TFIDF
 from elliot.recommender.recommender_utils_mixin import RecMixin
 
 
@@ -40,7 +40,7 @@ class KaVAE(RecMixin, BaseRecommenderModel):
             ("_lambda", "reg_lambda", "reg_lambda", 0.01, None, None),
             ("_learning_rate", "lr", "lr", 0.001, None, None),
             ("_dropout_rate", "dropout_pkeep", "dropout_pkeep", 1, None, None),
-            ("_loader", "loader", "load", "KAHFMLoader", None, None),
+            ("_loader", "loader", "load", "KGFlexLoader", None, None),
         ]
         self.autoset_params()
         self._ratings = self._data.train_dict

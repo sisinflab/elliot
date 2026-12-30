@@ -10,13 +10,13 @@ from torch import nn
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GeneralRecommender
+from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.init import xavier_uniform_init
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class BPRMFBatch(GeneralRecommender):
+class BPRMFBatch(TorchRecommender):
     """
     Batch Bayesian Personalized Ranking with Matrix Factorization
 

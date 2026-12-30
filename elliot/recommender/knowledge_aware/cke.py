@@ -4,13 +4,13 @@ from torch.nn import functional as F
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import KnowledgeAwareRecommender
+from elliot.recommender.base_recommender import KnowledgeAwareMixin, TorchRecommender
 from elliot.recommender.init import xavier_normal_init
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class CKE(KnowledgeAwareRecommender):
+class CKE(KnowledgeAwareMixin, TorchRecommender):
     """
     Collaborative Knowledge Base Embedding for Recommender Systems
 

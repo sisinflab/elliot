@@ -10,13 +10,13 @@ from torch_sparse import SparseTensor
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GeneralRecommender
+from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.init import xavier_uniform_init
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class SVDpp(GeneralRecommender):
+class SVDpp(TorchRecommender):
     # Model hyperparameters
     factors: int = 10
     learning_rate: float = 0.001
@@ -80,17 +80,26 @@ class SVDpp(GeneralRecommender):
 
         output = self.forward(user, item)
 
+        # L2 of the batch's embeddings (for y, the mean over each user's items),
+        # averaged over the batch like the loss
+        offsets, indices, _ = self.interact_mat[user].csr()
+        y_reg = nn.functional.embedding_bag(
+            input=indices,
+            weight=self.item_y_embedding.weight.pow(2),
+            offsets=offsets[:-1],
+            mode='mean'
+        )
         reg = (
             self.lambda_weights * (
-                self.user_mf_embedding.weight.pow(2).sum() +
-                self.item_mf_embedding.weight.pow(2).sum() +
-                self.item_y_embedding.weight.pow(2).sum()
+                self.user_mf_embedding.weight[user].pow(2).sum() +
+                self.item_mf_embedding.weight[item].pow(2).sum() +
+                y_reg.sum()
             ) +
             self.lambda_bias * (
-                self.user_bias_embedding.weight.pow(2).sum() +
-                self.item_bias_embedding.weight.pow(2).sum()
+                self.user_bias_embedding.weight[user].pow(2).sum() +
+                self.item_bias_embedding.weight[item].pow(2).sum()
             )
-        )
+        ) / len(user)
         loss = self.loss(label.float(), output) + reg
 
         return loss

@@ -1,2 +1,2 @@
-from .IRGAN import IRGAN
+from .irgan import IRGAN
 from .CFGAN import CFGAN

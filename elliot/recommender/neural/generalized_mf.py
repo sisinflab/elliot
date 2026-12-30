@@ -8,13 +8,13 @@ from torch import nn
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GeneralRecommender
+from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.init import xavier_uniform_init
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class GeneralizedMF(GeneralRecommender):
+class GeneralizedMF(TorchRecommender):
     r"""
     Generalized Matrix Factorization (GMF).
 
@@ -25,7 +25,6 @@ class GeneralizedMF(GeneralRecommender):
         mf_factors: Number of latent factors
         lr: Learning rate
         is_edge_weight_train: Whether to train the edge-weight vector and use sigmoid + BCE
-        batch_eval_items: Number of items per evaluation block
 
     To include the recommendation model, add it to the config file adopting the following pattern:
 
@@ -46,7 +45,6 @@ class GeneralizedMF(GeneralRecommender):
     mf_factors: int = 10
     lr: float = 0.001
     is_edge_weight_train: bool = True
-    batch_eval_items: int = 256
 
     def __init__(
         self,
@@ -99,38 +97,16 @@ class GeneralizedMF(GeneralRecommender):
         return self.loss(output, label.float())
 
     def predict(self, user_indices, item_indices=None, **kwargs):
-        batch_size = user_indices.size(0)
+        # (p_u * q_i) @ h = (p_u * h) @ q_i: every pair at once, as a matrix product
+        users = self.user_mf_embedding(user_indices.to(self._device)) * self.edge_weight.squeeze(-1)
 
         if item_indices is None:
-            preds = []
-
-            for s in range(0, self._num_items, self.batch_eval_items):
-                e = min(s + self.batch_eval_items, self._num_items)
-                items_block = torch.arange(s, e)
-
-                # Expand user_indices and items_block to create all user-item pairs
-                # within this block.
-                users_block = (
-                    user_indices.unsqueeze(1).expand(-1, e - s).reshape(-1)
-                )
-                items_block_expanded = (
-                    items_block.unsqueeze(0).expand(batch_size, -1).reshape(-1)
-                )
-
-                preds_block = self.forward(users_block, items_block_expanded)
-                preds.append(preds_block.view(batch_size, e - s))
-
-            predictions = torch.cat(preds, dim=1)
-
+            output = users @ self.item_mf_embedding.weight.T
         else:
-            pad_seq = item_indices.size(1)
+            items = self.item_mf_embedding(item_indices.to(self._device).clamp(min=0))
+            output = torch.einsum("bd,bnd->bn", users, items)
 
-            # Prepare user and item indices for forward pass
-            users_expanded = user_indices.unsqueeze(1).expand(-1, pad_seq).reshape(-1)
-            items_expanded = item_indices.clamp(min=0).reshape(-1)
+        if self.is_edge_weight_train:
+            output = torch.sigmoid(output)
 
-            # Compute predictions using the forward pass
-            predictions_flat = self.forward(users_expanded, items_expanded)
-            predictions = predictions_flat.view(batch_size, pad_seq)
-
-        return predictions
+        return output

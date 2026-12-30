@@ -13,7 +13,7 @@ from .funk_svd import FunkSVD
 from .pmf import PMF
 from .logistic_mf import LogisticMF
 from .non_neg_mf import NonNegMF
-from .FM import FM
+from .factorization_machine import FM
 from .FMnofeatures import FMnofeatures
 from .FFM import FFM
 from .BPRSlim import BPRSlim

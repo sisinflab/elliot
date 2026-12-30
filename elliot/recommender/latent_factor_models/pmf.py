@@ -11,14 +11,14 @@ from torch import nn
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GeneralRecommender
+from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.init import xavier_normal_init
 from elliot.recommender.layers import GaussianNoise
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class PMF(GeneralRecommender):
+class PMF(TorchRecommender):
     """
     Probabilistic Matrix Factorization
 
@@ -98,7 +98,11 @@ class PMF(GeneralRecommender):
 
         output = self.noise(self.forward(user, pos))
 
-        reg = self.user_mf_embedding.weight.pow(2).sum() + self.item_mf_embedding.weight.pow(2).sum()
+        # L2 of the batch's embeddings, averaged over the batch like the loss
+        reg = (
+            self.user_mf_embedding.weight[user].pow(2).sum() +
+            self.item_mf_embedding.weight[pos].pow(2).sum()
+        ) / len(user)
         loss = self.loss(label.float(), output) + self.lambda_weights * reg
 
         return loss

@@ -12,7 +12,7 @@ from hyperopt import STATUS_OK
 from pydantic import BaseModel, TypeAdapter
 
 from elliot.hyperoptimization import get_trainer
-from elliot.namespace import RecommenderConfig, split_metric
+from elliot.namespace import RecommenderConfig, split_metric, MINIMIZED_METRICS
 from elliot.result_handler import aggregate_val_folds_results
 from elliot.utils import logging, wandb_logger
 from elliot.utils.registry import model_registry
@@ -235,8 +235,13 @@ class ModelCoordinator(object):
     def _extract_fold_trend(self, trainer) -> dict:
         train_history = list(getattr(trainer, "_epoch_train_history", []) or [])
         validation_history = list(getattr(trainer, "_validation_history", []) or [])
+        pretrain_history = list(getattr(trainer, "_pretrain_history", []) or [])
         train_points = []
         validation_points = []
+        pretrain_points = [
+            {"epoch": int(point["epoch"]), "pretrain_loss": self._safe_float(point.get("pretrain_loss"))}
+            for point in pretrain_history if point.get("epoch") is not None
+        ]
 
         for point in train_history:
             epoch = point.get("epoch")
@@ -258,10 +263,14 @@ class ModelCoordinator(object):
                     "epoch": int(epoch),
                     "val_metric": self._safe_float(point.get("val_metric")),
                     "val_loss": self._safe_float(point.get("val_loss")),
+                    "variant_metrics": {
+                        label: self._safe_float(value)
+                        for label, value in (point.get("variant_metrics") or {}).items()
+                    },
                 }
             )
 
-        return {"train": train_points, "validation": validation_points}
+        return {"train": train_points, "validation": validation_points, "pretrain": pretrain_points}
 
     def _aggregate_fold_trends(self, fold_trends: list, objective_meta: dict) -> dict:
         if not fold_trends:
@@ -273,9 +282,15 @@ class ModelCoordinator(object):
 
         bucket = {}
         val_bucket = {}
+        pretrain_bucket = {}
         for fold_points in fold_trends:
             train_points = fold_points.get("train", []) if isinstance(fold_points, dict) else []
             validation_points = fold_points.get("validation", []) if isinstance(fold_points, dict) else []
+            pretrain_points = fold_points.get("pretrain", []) if isinstance(fold_points, dict) else []
+
+            for point in pretrain_points:
+                if point.get("pretrain_loss") is not None:
+                    pretrain_bucket.setdefault(point["epoch"], []).append(point["pretrain_loss"])
 
             for point in train_points:
                 epoch = point.get("epoch")
@@ -290,13 +305,16 @@ class ModelCoordinator(object):
                 epoch = point.get("epoch")
                 if epoch is None:
                     continue
-                val_bucket.setdefault(epoch, {"val_metric": [], "val_loss": []})
+                val_bucket.setdefault(epoch, {"val_metric": [], "val_loss": [], "variants": {}})
                 val_metric = point.get("val_metric")
                 val_loss = point.get("val_loss")
                 if val_metric is not None:
                     val_bucket[epoch]["val_metric"].append(val_metric)
                 if val_loss is not None:
                     val_bucket[epoch]["val_loss"].append(val_loss)
+                for label, value in (point.get("variant_metrics") or {}).items():
+                    if value is not None:
+                        val_bucket[epoch]["variants"].setdefault(label, []).append(value)
 
         if not bucket and not val_bucket:
             return {}
@@ -319,6 +337,20 @@ class ModelCoordinator(object):
             "val_loss": val_loss_values,
             "val_metric_name": metric_name,
         }
+
+        # The validation metric of every variant of the model, at the same epochs
+        labels = sorted({label for epoch in val_epochs for label in val_bucket[epoch]["variants"]})
+        if labels:
+            trend["val_variant_metrics"] = {
+                label: [avg_or_none(val_bucket[epoch]["variants"].get(label, [])) for epoch in val_epochs]
+                for label in labels
+            }
+
+        # The loss of every pretraining epoch, numbered apart from the training ones
+        if pretrain_bucket:
+            pretrain_epochs = sorted(pretrain_bucket)
+            trend["pretrain_epochs"] = pretrain_epochs
+            trend["pretrain_loss"] = [avg_or_none(pretrain_bucket[epoch]) for epoch in pretrain_epochs]
 
         return trend
 
@@ -368,8 +400,7 @@ class ModelCoordinator(object):
         # if metric is not None and k in val_results:
         metric_value = val_results[k].get(metric)
 
-        minimize_metrics = {"MSE", "RMSE", "MAE"}
-        if metric.upper() in minimize_metrics:
+        if metric.upper() in MINIMIZED_METRICS:
             loss = float(metric_value)
             direction = "minimize"
         else:

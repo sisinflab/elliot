@@ -5,7 +5,7 @@ from elliot.dataset.modular_loaders import AbstractLoader
 from elliot.dataset.samplers import InteractionSampler
 from elliot.evaluation.metrics import BaseMetric
 from elliot.namespace import build_namespace
-from elliot.recommender import BaseRecommender
+from elliot.recommender import NumpyRecommender
 from elliot.utils.registry import side_info_registry, sampler_registry, metric_registry, model_registry
 
 from tests.namespace import config_path
@@ -68,7 +68,7 @@ class CustomMetric(BaseMetric):
 
 
 @model_registry.register()
-class CustomRecommender(BaseRecommender):
+class CustomRecommender(NumpyRecommender):
     custom_param: float
 
     def __init__(self, params, seed, interactions, *args, **kwargs):

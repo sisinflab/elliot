@@ -6,6 +6,7 @@ Module description:
 
 from typing import Generator, List, Union
 from os import PathLike
+import hashlib
 import re
 import shutil
 from pathlib import Path
@@ -13,6 +14,8 @@ from pathlib import Path
 regexp = re.compile(r'[\D][\w-]+\.[\w-]+')
 
 
+_MAX_FILE_NAME_BYTES = 255
+_MAX_EXT_BYTES = 16
 _CTX = {}
 
 def set_config_folder(path):
@@ -105,6 +108,17 @@ def path_resolver(local_path: str, values: Union[str, List[str]] = "") -> str:
         except (KeyError, IndexError, ValueError, TypeError, AttributeError):
             pass
     return local_path
+
+
+def bounded_file_name(name: str) -> str:
+    limit = _MAX_FILE_NAME_BYTES - _MAX_EXT_BYTES
+    encoded = name.encode("utf-8")
+    if len(encoded) <= limit:
+        return name
+
+    digest = hashlib.sha1(encoded).hexdigest()[:16]
+    cut = encoded[:limit - len(digest) - 1].decode("utf-8", errors="ignore")
+    return f"{cut}-{digest}"
 
 
 def file_ext(

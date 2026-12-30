@@ -31,6 +31,11 @@ class EASER(TraditionalRecommender):
     ):
         super().__init__(params, seed, interactions, *args, **kwargs)
 
+    def estimate_bytes(self):
+        # Dense (items x items) float64 matrices: the Gram matrix, its inverse,
+        # the copy LAPACK inverts and the weights
+        return 4 * self._num_items ** 2 * 8
+
     def initialize(self):
         t = tqdm()
         t.set_description("Setting up")

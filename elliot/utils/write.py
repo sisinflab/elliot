@@ -5,7 +5,8 @@ import torch
 import pandas as pd
 from datetime import datetime
 
-from elliot.utils.folder import check_dir, path_joiner
+from elliot.utils import model_file_name
+from elliot.utils.folder import bounded_file_name, check_dir, path_joiner
 from elliot.utils.logging import get_logger
 
 
@@ -326,6 +327,7 @@ class Writer:
         save_folder: str,
         model_name: str,
         ext: str = ".pth",
+        prefix: str = "best-weights",
         **kwargs: Any
     ):
         """Save the model object to the specified folder with the given name.
@@ -335,10 +337,12 @@ class Writer:
             save_folder (str): Path to the folder where the model will be saved.
             model_name (str): Name of the model, used to generate the file name.
             ext (str): File extension for the output file. Defaults to ".pth".
+            prefix (str): Prefix of the file name, before the model name: what the
+                weights are. Defaults to "best-weights" (the best epoch's).
             **kwargs (Any): Additional keyword arguments.
         """
         check_dir(save_folder)
-        file_path = path_joiner(save_folder, f"best-weights-{model_name}{ext}")
+        file_path = path_joiner(save_folder, f"{model_file_name(model_name, prefix)}{ext}")
         torch.save(obj, file_path)
 
         self.logger.info(
@@ -369,7 +373,7 @@ class Writer:
         check_dir(save_folder)
 
         suffix = f"_it={it}" if it is not None else ""
-        file_name = f"{model_name}{suffix}"
+        file_name = bounded_file_name(f"{model_name}{suffix}")
 
         path = path_joiner(save_folder, f"{file_name}{ext}")
 
@@ -644,7 +648,7 @@ def store_recommendation(
     check_dir(save_folder)
 
     suffix = f"_it={it}" if it is not None else ""
-    file_name = f"{model_name}{suffix}"
+    file_name = bounded_file_name(f"{model_name}{suffix}")
 
     path = path_joiner(save_folder, f"{file_name}{ext}")
 

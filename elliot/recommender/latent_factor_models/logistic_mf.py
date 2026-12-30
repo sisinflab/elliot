@@ -9,13 +9,13 @@ from torch import nn
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GeneralRecommender
+from elliot.recommender.base_recommender import TorchRecommender
 from elliot.recommender.init import xavier_uniform_init
 from elliot.utils.registry import model_registry
 
 
 @model_registry.register()
-class LogisticMF(GeneralRecommender):
+class LogisticMF(TorchRecommender):
     """
     Logistic Matrix Factorization
 
@@ -91,7 +91,7 @@ class LogisticMF(GeneralRecommender):
         user_b = self.Bu(user)
         item_b = self.Bi(item)
 
-        xui = torch.mul(user_e, item_e).sum(dim=1) + user_b + item_b
+        xui = torch.mul(user_e, item_e).sum(dim=1) + user_b.squeeze(-1) + item_b.squeeze(-1)
         return xui
 
     def train_step(self, batch, *args):
@@ -102,11 +102,14 @@ class LogisticMF(GeneralRecommender):
 
         reg = self.Gu.weight[user].pow(2).sum() + self.Gi.weight[pos].pow(2).sum()
         loss = torch.sum(
-            - (self.alpha * label * output - (1 + self.alpha * label) * torch.log1p(torch.exp(output)))
+            - (self.alpha * label * output - (1 + self.alpha * label) * nn.functional.softplus(output))
         ) + self.lambda_weights * reg
 
-        steps = args[0]
-        inputs = ([self.Gu.weight, self.Bu.weight] if steps > self.transactions // 2
+        # The events of the epoch drawn before this batch: the item factors are
+        # updated in the first half of the epoch, the user ones in the second
+        seen = self._per_epoch("events", lambda: [0])
+        start, seen[0] = seen[0], seen[0] + len(user)
+        inputs = ([self.Gu.weight, self.Bu.weight] if start >= self.transactions // 2
                   else [self.Gi.weight, self.Bi.weight])
 
         return loss, inputs
