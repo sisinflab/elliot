@@ -135,7 +135,7 @@ class TestNumpyRecommender:
         assert (restored.similarity_matrix.matrix is None) != built
         if built:
             assert np.allclose(
-                restored.similarity_matrix.matrix.toarray(), 
+                restored.similarity_matrix.matrix.toarray(),
                 model.similarity_matrix.matrix.toarray()
             )
 
@@ -144,6 +144,24 @@ class TestNumpyRecommender:
         model.set_model_state({"weights": np.ones(3)})
 
         assert np.array_equal(model.weights, np.ones(3))
+
+    # Similarities with and without neighbors (an empty matrix)
+    @pytest.mark.parametrize("matrix", [train, sp.csr_matrix(train.shape, dtype=np.float32)])
+    def test_state_loadable_with_weights_only(self, tmp_path, matrix):
+        model = _FakeNumpy()
+        model.weights = np.arange(3, dtype=np.float64)
+        model.similarity_matrix.matrix = matrix
+        path = tmp_path / "state.pth"
+        torch.save(model.get_model_state(), path)
+
+        # torch loads only tensors and Python values by default, not numpy objects
+        restored = _FakeNumpy()
+        restored.set_model_state(torch.load(path, weights_only=True))
+
+        assert isinstance(restored.weights, np.ndarray)
+        assert np.array_equal(restored.weights, model.weights)
+        assert sp.issparse(restored.similarity_matrix.matrix)
+        assert np.array_equal(restored.similarity_matrix.matrix.toarray(), matrix.toarray())
 
     def test_dataloader_without_sampler_every_epoch(self):
         dataloader = _FakeNumpy().get_training_dataloader(batch_size=1)
@@ -163,11 +181,11 @@ class TestTorchRecommender:
         restored = _FakeTorch(lr=0.01)
         restored.set_model_state(state)
 
-        # The weights and the optimizer's state of the checkpoint, 
+        # The weights and the optimizer's state of the checkpoint,
         # its learning rate the configured one
         assert torch.equal(restored.weight, model.weight)
         assert torch.equal(
-            restored.optimizer.state_dict()["state"][0]["exp_avg"], 
+            restored.optimizer.state_dict()["state"][0]["exp_avg"],
             model.optimizer.state_dict()["state"][0]["exp_avg"]
         )
         assert restored.optimizer.param_groups[0]["lr"] == 0.01

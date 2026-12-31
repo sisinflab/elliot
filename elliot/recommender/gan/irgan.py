@@ -114,13 +114,13 @@ class IRGAN(GANMixin, TorchRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
 
         if self.predict_model not in ("generator", "discriminator"):
             raise ValueError(

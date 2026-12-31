@@ -6,13 +6,13 @@ Module description:
 
 import numpy as np
 import torch
-from tqdm import tqdm
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.base_recommender import NumpyRecommender
 from elliot.recommender.init import uniform_init
 from elliot.utils.registry import model_registry
+from elliot.utils import logging
 
 
 @model_registry.register()
@@ -49,13 +49,13 @@ class NonNegMF(NumpyRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
 
         self._i_train = self._interactions.get_dict(private=True)
         # Mean of the observed ratings only (np.mean of a sparse matrix counts its zeros)
@@ -82,7 +82,7 @@ class NonNegMF(NumpyRecommender):
         item_num = np.zeros_like(self._item_factors)
         item_denom = np.zeros_like(self._item_factors)
 
-        user_iter = tqdm(
+        user_iter = logging.progress(
             self._i_train.items(),
             desc="Computing",
             total=len(self._i_train)

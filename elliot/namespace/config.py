@@ -3,27 +3,27 @@ Module description:
 
 """
 
+from typing import Any, Dict, List, Literal, Optional
 import importlib
-from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field, field_validator, model_validator, create_model
+import re
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from elliot import __version__
-from elliot.namespace import split_metric, import_submodules
-from elliot.namespace.common import BaseConfig, build_fields_from_annotations
+from elliot.namespace.common import BaseConfig, split_metric
 from elliot.namespace.data_config import DataConfig
-from elliot.namespace.evaluation_config import EvaluationConfig
-from elliot.namespace.models_config import RecommenderConfig, MODEL_FIELD
+from elliot.namespace.evaluation_config import EvaluationConfig, MetricConfig
+from elliot.namespace.external_recs_config import ExternalRecsConfig
+from elliot.namespace.logging_config import LoggingConfig
+from elliot.namespace.models_config import recommender_config_class
+from elliot.namespace.output_config import OutputConfig
 from elliot.namespace.prefiltering_config import PreFilteringConfig
 from elliot.namespace.results_config import ResultsConfig
 from elliot.namespace.splitting_config import SplittingConfig
 from elliot.namespace.wandb_config import WandBConfig
 from elliot.utils.enums import DataLoadingStrategy, EvalTarget, SessionStrategy, SplittingStrategy
-from elliot.utils.folder import set_config_folder, parent_dir, path_joiner, path_resolver, file_ext
+from elliot.utils.folder import set_config_folder, parent_dir, path_resolver
 from elliot.utils.hydra_config import load_config
-from elliot.utils.read import Reader
 from elliot.utils.registry import model_registry
-
-reader = Reader()
 
 
 class ExperimentConfig(BaseConfig):
@@ -34,65 +34,41 @@ class ExperimentConfig(BaseConfig):
             one. Defaults to the current version.
         dataset (str): Dataset name.
         data_config (DataConfig): Dataset loading configuration.
-        binarize (bool): Whether to binarize interaction values. Defaults to False.
-        verbose (bool): Enable verbose logging. Defaults to True.
-        random_seed (int): Random seed for reproducibility. Defaults to 42.
-        align_side_with_train (bool): Align side information with training split. Defaults to True.
         prefiltering (List[PreFilteringConfig]): List of pre-filtering configurations. Defaults to [].
         splitting (SplittingConfig, optional): Dataset splitting configuration.
-        top_k (int): Number of recommended items per user. Defaults to 10.
+        random_seed (int): Random seed for reproducibility. Defaults to 42.
+        verbose (bool): Whether the terminal shows the progress of the experiment: its
+            messages below WARNING and the progress bars (`logging.set_verbose`); the log
+            file keeps every message. Defaults to True.
+        logging (LoggingConfig): Logging configuration: levels, format and rotation of
+            the terminal and the log file.
+        device (str, optional): Torch device: `auto`, `cpu`, `mps`, `cuda` or `cuda:<n>`
+            (the n-th GPU, the only one visible to CUDA). Defaults to the `ELLIOT_DEVICE`
+            environment variable, or to the first available among CUDA, MPS and CPU.
+        wandb (WandBConfig, optional): Weights and Biases configuration.
         evaluation (EvaluationConfig): Evaluation configuration.
         results (ResultsConfig): Results handling configuration.
-        gpu (int, optional): GPU device index (do not set for CPU).
-        device (str, optional): Device to use (automatically picked if not set).
-        torch_device (str, optional): Torch device to use (automatically picked if not set).
-        backend (List[str]): List of supported training backends. Defaults to ["tensorflow"].
-        path_output_rec_result (str): Path to the folder for recommendation results output.
-        path_output_rec_weight (str): Path to the folder for learned model weights output.
-        path_output_rec_performance (str): Path to the folder for performance metrics output.
+        output (OutputConfig): The folders the experiment writes to.
         models (Dict[str, Any]): Dictionary of recommender model configurations. Defaults to {}.
+        external_recs (List[ExternalRecsConfig]): Recommendations computed elsewhere,
+            evaluated on the test fold as the models are. Defaults to [].
     """
 
     version: str = __version__
     dataset: str
     data_config: DataConfig
-    binarize: bool = False
-    verbose: bool = True
-    random_seed: int = 42
-    align_side_with_train: bool = True
     prefiltering: List[PreFilteringConfig] = []
     splitting: Optional[SplittingConfig] = None
+    random_seed: int = 42
+    verbose: bool = True
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    device: Optional[str] = None
     wandb: Optional[WandBConfig] = None
-    top_k: int = 10
     evaluation: EvaluationConfig = Field(default_factory=EvaluationConfig)
     results: ResultsConfig = Field(default_factory=ResultsConfig)
-    gpu: Optional[int] = None
-    device: Optional[str] = None
-    torch_device: Optional[str] = None
-    backend: List[str] = ["tensorflow"]
-    path_output_rec_result: str = path_joiner("..", "results", "{0}", "recs")
-    path_output_rec_weight: str = path_joiner("..", "results", "{0}", "weights")
-    path_output_rec_performance: str = path_joiner("..", "results", "{0}", "performance")
+    output: OutputConfig = Field(default_factory=OutputConfig)
     models: Dict[str, Any] = {}
-
-    @model_validator(mode="before")
-    @classmethod
-    def reject_removed_fields(cls, data: Any) -> Any:
-        """Refuse the fields Elliot no longer supports, which would otherwise be kept
-        as extra fields and silently ignored.
-
-        Args:
-            data (Any): Raw configuration data.
-
-        Returns:
-            Any: The data itself.
-        """
-        if isinstance(data, dict) and "config_test" in data:
-            raise ValueError(
-                "`config_test` has been removed: the configuration is validated when it is "
-                "loaded. Remove the field."
-            )
-        return data
+    external_recs: List[ExternalRecsConfig] = []
 
     @field_validator("version")
     @classmethod
@@ -113,6 +89,26 @@ class ExperimentConfig(BaseConfig):
             )
         return value
 
+    @field_validator("device")
+    @classmethod
+    def check_device(cls, value: Optional[str]) -> Optional[str]:
+        """Check that the device is one Elliot can select.
+
+        Args:
+            value (str, optional): The device.
+
+        Returns:
+            str, optional: The device, lowercase.
+        """
+        if value is None:
+            return None
+        device = str(value).strip().lower()
+        # The torch devices `device` accepts: `cuda:<n>` restricts CUDA to the n-th GPU
+        device_pattern = re.compile(r"auto|cpu|mps|cuda(:\d+)?")
+        if not device_pattern.fullmatch(device):
+            raise ValueError(f"Unknown device {value!r}: auto, cpu, mps, cuda or cuda:<n>.")
+        return device
+
     @model_validator(mode="after")
     def resolve_paths(self) -> "ExperimentConfig":
         """Resolve dataset-dependent paths inside the configuration.
@@ -121,8 +117,8 @@ class ExperimentConfig(BaseConfig):
             ExperimentConfig: The object itself with resolved paths.
         """
         excluded = {
-            "reader", "rec_reader", "model_reader",
-            "writer", "rec_writer", "model_writer", "version"
+            "reader", "model_reader",
+            "writer", "rec_writer", "model_writer", "version", "device"
         }
 
         def _resolve(obj: Any) -> Any:
@@ -147,17 +143,16 @@ class ExperimentConfig(BaseConfig):
     def handle_evaluation_metrics_and_cutoffs(self) -> "ExperimentConfig":
         """Adjust evaluation metrics and cutoff values after model validation.
 
-        If no simple metrics are specified, the metric list will be set to ["nDCG"].
+        If no metrics are specified, the metric list will be set to nDCG.
 
         Returns:
             ExperimentConfig: The object itself with modified evaluation settings.
         """
-        cutoff_k = self.evaluation.cutoffs or [self.top_k]
+        cutoff_k = self.evaluation.cutoffs or [self.evaluation.top_k or 10]
         self.evaluation.cutoffs = cutoff_k
 
-        metrics = self.evaluation.simple_metrics
-        self.evaluation.simple_metrics = metrics or ["nDCG"]
-        self.results.default_metric = self.evaluation.simple_metrics[0] + "@" + str(cutoff_k[0])
+        self.evaluation.metrics = self.evaluation.metrics or [MetricConfig(metric="nDCG")]
+        self.results.default_metric = self.evaluation.metrics[0].metric + "@" + str(cutoff_k[0])
 
         return self
 
@@ -168,49 +163,24 @@ class ExperimentConfig(BaseConfig):
         Returns:
             ExperimentConfig: The object itself with instantiated model configs.
         """
-        # Import the models (registered by `elliot.recommender`) and the samplers
+        # Import the models (registered by `elliot.recommender`)
         if self.models:
             importlib.import_module("elliot.recommender")
-            import_submodules("elliot.dataset.samplers")
-
-        # Handle 'RecommendationFolder'...
-        if "RecommendationFolder" in self.models:
-            self.handle_recommendation_folder()
 
         parsed_models = {}
 
-        # ...and all the other models
         for model_name, model_data in self.models.items():
-            is_proxy = model_name.startswith("Proxy")
-            if is_proxy:
-                cls_name = "ProxyRecommender"
-                field_type_alias = None
-            else:
-                cls_name = model_name
-                field_type_alias = MODEL_FIELD
-
             # If the model is not registered, skip it...
-            if cls_name not in model_registry.all():
+            if model_name not in model_registry.all():
                 self.logger.warning(
-                    f"The model {cls_name} is not registered in the model registry. "
+                    f"The model {model_name} is not registered in the model registry. "
                     f"Therefore, it will not be loaded and it will not be available for the experiment. "
                     f"Check the configuration file."
                 )
                 continue
 
             # ...otherwise, load it
-            cls = model_registry.get_class(cls_name)
-
-            fields = build_fields_from_annotations(cls, field_type_alias=field_type_alias)
-
-            # Build recommender config dynamically
-            model_config = create_model(
-                f"{cls.__name__}Config",
-                __base__=RecommenderConfig,
-                **fields
-            )
-
-            model_cfg = model_config(**model_data)
+            model_cfg = recommender_config_class(model_registry.get_class(model_name))(**model_data)
 
             # Handle validation metric
             metric = self._check_metric(
@@ -303,42 +273,6 @@ class ExperimentConfig(BaseConfig):
 
         return self
 
-    def handle_recommendation_folder(self):
-        """Expand a folder-based recommender configuration into multiple proxy models.
-
-        This method processes a special meta-model named "RecommendationFolder".
-        Each file found in the specified folder is converted into a separate
-        proxy recommender configuration, inheriting the original settings and
-        overriding the input path.
-
-        Raises:
-            AttributeError: If the required 'folder' field is missing.
-        """
-        recommender_name = "RecommendationFolder"
-        model_data = self.models[recommender_name]
-
-        folder_path = model_data.get("folder")
-        if folder_path is None:
-            raise AttributeError(f"{recommender_name} meta-model must expose the `folder` field.")
-
-        rec_reader = model_data.get("rec_reader", {})
-
-        files = reader.read_folder(
-            folder=folder_path,
-            patterns=rec_reader.get("patterns"),
-            ext=rec_reader.get("ext")
-        )
-
-        # Create one 'ProxyRecommender' configuration for each file
-        for i, file_ in enumerate(files):
-            single_data = {k: v for k, v in model_data.items() if k != "folder" and k != "rec_reader"}
-            single_data["path"] = file_
-            single_data["meta"] = {"rec_reader": {"ext": file_ext(file_)}}
-            self.models[f"ProxyRecommender{i+1}"] = single_data
-
-        # Remove 'RecommendationFolder' entry
-        self.models.pop(recommender_name)
-
     def _check_metric(self, metric: str, default: str) -> str:
         """Check and validate a metric name and cutoff value combination.
 
@@ -351,7 +285,7 @@ class ExperimentConfig(BaseConfig):
             str: Final validated metric string in the format 'metric_name@cutoff_value'.
 
         Raises:
-            ValueError: If the metric name is not one of the simple metrics in `self.evaluation.simple_metrics`,
+            ValueError: If the metric is not one of `self.evaluation.metrics` (in any case),
                 or if the cutoff value is not one of the cutoffs in `self.evaluation.cutoffs`.
         """
         metric_name, top_k = split_metric(metric)
@@ -361,8 +295,10 @@ class ExperimentConfig(BaseConfig):
         final_name = metric_name or default_name
         final_k = top_k or default_k
 
-        if final_name.lower() not in [m.lower() for m in self.evaluation.simple_metrics]:
-            raise ValueError(f"Metric '{final_name}' is not in the list of simple metrics.")
+        metric_names = {metric.metric.lower(): metric.metric for metric in self.evaluation.metrics}
+        if final_name.lower() not in metric_names:
+            raise ValueError(f"Metric '{final_name}' is not in the list of metrics (`evaluation.metrics`).")
+        final_name = metric_names[final_name.lower()]
 
         if final_k not in self.evaluation.cutoffs:
             raise ValueError(f"Cutoff {final_k} is not in general cutoff values.")

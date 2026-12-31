@@ -48,7 +48,6 @@ class KaHFMBatch(KnowledgeAwareMixin, TorchRecommender):
             hyper_max_evals: 20
             hyper_opt_alg: tpe
             validation_rate: 1
-            verbose: True
             save_weights: True
             save_recs: True
             validation_metric: nDCG@10
@@ -68,13 +67,13 @@ class KaHFMBatch(KnowledgeAwareMixin, TorchRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
 
         # TF-IDF of the item features, and mean of them over the items of each user
         item_factors = TFIDF(l2_norm=True).transform(self.get_item_kg_features())

@@ -18,10 +18,9 @@ experiment:
   data_config:
     strategy: hierarchy
     data_folder: ../data/{0}/splitting
-  top_k: 20
   evaluation:
     cutoffs: [20]
-    simple_metrics: [nDCG, HR]
+    metrics: [nDCG, HR]
     protocol:
       target: all
   models:

@@ -4,25 +4,16 @@ import logging
 from logging.handlers import RotatingFileHandler
 import sys
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional, Union, TYPE_CHECKING
 
-import yaml
+from tqdm import tqdm
 
-from elliot.utils.folder import check_dir, check_path, path_absolute, path_joiner, path_resolver
+from elliot.utils.folder import check_dir, path_absolute, path_joiner, path_resolver
 
-path_config = path_resolver(path_joiner("elliot", "config", "logger_config.yml"))
+if TYPE_CHECKING:
+    from elliot.namespace import LoggingConfig
+
 folder_log = path_resolver(path_joiner("log"))
-
-DEFAULT_SETTINGS: Dict[str, Any] = {
-    "app_name": "elliot",
-    "console_level": "INFO",
-    "file_level": "DEBUG",
-    "max_bytes": 5_000_000,
-    "backup_count": 5,
-    "json_file_logs": True,
-    "include_location": True,
-    "color_console": True,
-}
 
 LOG_RECORD_BASE_KEYS = {
     "name",
@@ -56,8 +47,10 @@ class _LoggerState:
         self.run_id: str = ""
         self.log_dir: str = ""
         self.log_file: str = ""
-        self.settings: Dict[str, Any] = {}
+        self.config: Optional["LoggingConfig"] = None
         self.initialized: bool = False
+        self.verbose: bool = True
+        self.console_handler: Optional[logging.Handler] = None
 
 
 STATE = _LoggerState()
@@ -67,24 +60,6 @@ def _generate_run_id() -> str:
     timestamp = datetime.datetime.utcnow().strftime("%Y%m%d-%H%M%S")
     suffix = uuid.uuid4().hex[:6]
     return f"{timestamp}-{suffix}"
-
-
-def _coerce_level(value: Any, fallback: int) -> int:
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str):
-        return logging._nameToLevel.get(value.upper(), fallback)
-    return fallback
-
-
-def _load_settings() -> Dict[str, Any]:
-    settings = dict(DEFAULT_SETTINGS)
-    if path_config and check_path(path_config):
-        with open(path_config, "r", encoding="utf-8") as stream:
-            loaded = yaml.safe_load(stream) or {}
-            if isinstance(loaded, dict):
-                settings.update(loaded)
-    return settings
 
 
 class StructuredFormatter(logging.Formatter):
@@ -224,78 +199,111 @@ class StructuredLoggerAdapter(logging.LoggerAdapter):
 def _ensure_state() -> None:
     if not STATE.run_id:
         STATE.run_id = _generate_run_id()
-    if not STATE.settings:
-        STATE.settings = dict(DEFAULT_SETTINGS)
+    if STATE.config is None:
+        # Imported here: the namespace itself logs
+        from elliot.namespace import LoggingConfig
+        STATE.config = LoggingConfig()
 
 
-def _configure_root_handlers(settings: Dict[str, Any]) -> None:
+def _configure_root_handlers(config: "LoggingConfig") -> None:
     root = logging.getLogger()
     root.setLevel(logging.DEBUG)
     for handler in list(root.handlers):
         root.removeHandler(handler)
 
-    app_name = settings.get("app_name", "elliot")
-    include_location = bool(settings.get("include_location", True))
-
     console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setLevel(settings["console_level"])
+    console_handler.setLevel(config.level("console_level"))
     console_handler.setFormatter(
         StructuredFormatter(
             json_output=False,
-            app_name=app_name,
+            app_name=config.app_name,
             run_id=STATE.run_id,
-            include_location=include_location,
-            color=bool(settings.get("color_console", True)),
+            include_location=config.include_location,
+            color=config.color_console,
         )
     )
 
     file_handler = RotatingFileHandler(
         STATE.log_file,
-        maxBytes=settings["max_bytes"],
-        backupCount=settings["backup_count"],
+        maxBytes=config.max_bytes,
+        backupCount=config.backup_count,
         encoding="utf-8",
     )
-    file_handler.setLevel(settings["file_level"])
+    file_handler.setLevel(config.level("file_level"))
     file_handler.setFormatter(
         StructuredFormatter(
-            json_output=settings["json_file_logs"],
-            app_name=app_name,
+            json_output=config.json_file_logs,
+            app_name=config.app_name,
             run_id=STATE.run_id,
-            include_location=include_location,
+            include_location=config.include_location,
         )
     )
 
     root.addHandler(console_handler)
     root.addHandler(file_handler)
+    STATE.console_handler = console_handler
 
 
-def init(log_level: int = logging.INFO) -> None:
-    settings = _load_settings()
-    settings["console_level"] = _coerce_level(
-        settings.get("console_level"), log_level
-    )
-    settings["file_level"] = _coerce_level(settings.get("file_level"), log_level)
-    settings["max_bytes"] = int(settings.get("max_bytes", DEFAULT_SETTINGS["max_bytes"]))
-    settings["backup_count"] = int(
-        settings.get("backup_count", DEFAULT_SETTINGS["backup_count"])
-    )
-    settings["json_file_logs"] = bool(
-        settings.get("json_file_logs", DEFAULT_SETTINGS["json_file_logs"])
-    )
+def init(
+    logging_config: Optional[Union["LoggingConfig", Dict[str, Any]]] = None,
+    verbose: bool = True
+) -> None:
+    """Configure Elliot's logging: to the terminal and to a file in `log/` (every
+    message the file level lets through, whatever `verbose`). Called again (e.g. once
+    the configuration of the experiment is read), it replaces the settings, keeping the
+    run and its log file.
 
-    STATE.settings = settings
+    Args:
+        logging_config (LoggingConfig | dict, optional): Levels, format and rotation of
+            the terminal and the log file (the experiment's `logging` section). Defaults
+            to its defaults.
+        verbose (bool): Whether the terminal shows the messages below WARNING and the
+            progress bars (`set_verbose`). Defaults to True.
+    """
+    # Imported here: the namespace itself logs
+    from elliot.namespace import LoggingConfig, as_config
+
+    config = as_config(LoggingConfig, logging_config if logging_config is not None else {})
+    STATE.config = config
     STATE.log_dir = path_absolute(folder_log)
     check_dir(STATE.log_dir)
 
     if not STATE.run_id:
-        STATE.run_id = settings.get("run_id") or _generate_run_id()
+        STATE.run_id = _generate_run_id()
+    if not STATE.log_file:
+        STATE.log_file = path_joiner(STATE.log_dir, f"{config.app_name}-{STATE.run_id}.log")
 
-    STATE.log_file = path_joiner(
-        STATE.log_dir, f"{settings.get('app_name', 'elliot')}-{STATE.run_id}.log"
-    )
-
-    _configure_root_handlers(settings)
+    _configure_root_handlers(config)
     STATE.initialized = True
+    set_verbose(verbose)
+
+
+def set_verbose(verbose: bool) -> None:
+    """Whether the terminal shows the messages below WARNING (with False only warnings
+    and errors, e.g. for a library user printing on their own) and the progress bars
+    (`progress`). The log file keeps every message.
+
+    Args:
+        verbose (bool): True to show them.
+    """
+    STATE.verbose = verbose
+    if STATE.console_handler is not None:
+        level = STATE.config.level("console_level")
+        STATE.console_handler.setLevel(level if verbose else max(level, logging.WARNING))
+
+
+def progress(iterable: Optional[Iterable] = None, **kwargs: Any) -> tqdm:
+    """A progress bar (`tqdm`, same arguments), shown only when verbose (`set_verbose`).
+
+    Args:
+        iterable (Iterable, optional): What to iterate over.
+        **kwargs (Any): The arguments of `tqdm`; `disable` hides it even when verbose.
+
+    Returns:
+        tqdm: The progress bar.
+    """
+    kwargs["disable"] = kwargs.get("disable", False) or not STATE.verbose
+    return tqdm(iterable, **kwargs)
 
 
 def get_logger(name: str, log_level: int = logging.DEBUG, **context: Any) -> logging.LoggerAdapter:
@@ -328,17 +336,17 @@ def prepare_logger(
 
     handler = RotatingFileHandler(
         logfilepath,
-        maxBytes=STATE.settings.get("max_bytes", DEFAULT_SETTINGS["max_bytes"]),
-        backupCount=STATE.settings.get("backup_count", DEFAULT_SETTINGS["backup_count"]),
+        maxBytes=STATE.config.max_bytes,
+        backupCount=STATE.config.backup_count,
         encoding="utf-8",
     )
     handler.setLevel(log_level)
     handler.setFormatter(
         StructuredFormatter(
             json_output=True,
-            app_name=STATE.settings.get("app_name", "elliot"),
+            app_name=STATE.config.app_name,
             run_id=STATE.run_id,
-            include_location=STATE.settings.get("include_location", True),
+            include_location=STATE.config.include_location,
             color=False,
         )
     )

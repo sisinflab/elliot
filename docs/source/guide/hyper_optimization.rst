@@ -14,7 +14,6 @@ Before continuing, let us recall how to include a recommendation system into an 
             hyper_max_evals: 20
             hyper_opt_alg: tpe
             validation_rate: 1
-            verbose: True
             save_weights: True
             save_recs: True
             validation_metric: nDCG@10
@@ -109,7 +108,6 @@ parameters to optimize:
           meta:
             hyper_opt_alg: grid
             validation_rate: 1
-            verbose: True
             save_weights: True
             save_recs: True
             validation_metric: nDCG@10

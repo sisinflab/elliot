@@ -7,13 +7,13 @@ Module description:
 import numpy as np
 import torch
 from scipy import sparse as sp
-from tqdm import tqdm
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.base_recommender import NumpyRecommender
 from elliot.recommender.init import normal_init
 from elliot.utils.registry import model_registry
+from elliot.utils import logging
 
 
 @model_registry.register()
@@ -31,13 +31,13 @@ class iALS(NumpyRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
 
         # Use raw per-pair interaction counts as the confidence signal,
         # so a user repeating the same interaction contributes extra confidence
@@ -73,7 +73,7 @@ class iALS(NumpyRecommender):
         yTy = self.Y.T.dot(self.Y)
 
         C = self.C
-        for u in tqdm(range(self._num_users), desc="Computing"):
+        for u in logging.progress(range(self._num_users), desc="Computing"):
             start = C.indptr[u]
             end = C.indptr[u+1]
 

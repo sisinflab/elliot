@@ -1,9 +1,13 @@
-from typing import Any, ClassVar, List, Optional, Union, Set, get_args, get_origin
-from logging import LoggerAdapter
+from typing import Any, ClassVar, List, Optional, Tuple, Type, TypeVar, Union, Set, TYPE_CHECKING, get_args, get_origin
 from pydantic import BaseModel, ConfigDict, model_validator, field_validator
 from pydantic_core.core_schema import ValidationInfo
 
-from elliot.utils.logging import get_logger
+from elliot.utils import logging
+
+if TYPE_CHECKING:
+    from elliot.namespace.models_config import RecommenderConfig
+
+C = TypeVar("C")
 
 
 class BaseConfig(BaseModel):
@@ -15,12 +19,15 @@ class BaseConfig(BaseModel):
     Attributes:
         warn_on_extra_fields (ClassVar[bool]): Whether to log warnings for extra fields
             in the configuration. Defaults to False.
-        logger (ClassVar[LoggerAdapter]): A logging instance. Defaults to `get_logger("__main__")`.
     """
 
     model_config = ConfigDict(extra="allow", strict=False)
     warn_on_extra_fields: ClassVar[bool] = False
-    logger: ClassVar[LoggerAdapter] = get_logger("__main__")
+
+    @property
+    def logger(self):
+        """The logger of the configuration, named after its class."""
+        return logging.get_logger(self.__class__.__name__)
 
     @model_validator(mode="after")
     def set_extra_to_attrs(self):
@@ -58,6 +65,28 @@ class BaseConfig(BaseModel):
                 value = [value]
 
         return value
+
+
+def as_config(cls: Type[C], value: Any) -> C:
+    """Return `value` as a `cls` configuration: as it is if it already is one, validated
+    from its fields if it is a dict. Components accept both, so that they can be built
+    by hand as from an experiment configuration.
+
+    Args:
+        cls (Type[C]): The configuration class.
+        value (Any): A `cls` instance or a dict of its fields.
+
+    Returns:
+        C: The configuration.
+
+    Raises:
+        TypeError: If `value` is neither.
+    """
+    if isinstance(value, cls):
+        return value
+    if isinstance(value, dict):
+        return cls(**value)
+    raise TypeError(f"Expected a {cls.__name__} or a dict of its fields, not {type(value).__name__}.")
 
 
 def check_type(annotation: Any, desired_type: type, inspect_union: bool = True) -> bool:
@@ -101,21 +130,6 @@ def check_range(
                          f"for the provided dataset.")
 
 
-def normalize_ext(ext: str) -> str:
-    """Normalize a file extension.
-
-    Args:
-        ext (str): File extension to normalize.
-
-    Returns:
-        str: Normalized file extension.
-    """
-    ext = ext.lower()
-    if not ext.startswith("."):
-        ext = f".{ext}"
-    return ext
-
-
 def build_fields_from_annotations(
     cls: object,
     exclude: Set[str] = set(),
@@ -157,3 +171,46 @@ def get_default_value(model_cls, field_name) -> Any:
         return f.default
 
     return None
+
+
+def normalize_ext(ext: str) -> str:
+    """Normalize a file extension.
+
+    Args:
+        ext (str): File extension to normalize.
+
+    Returns:
+        str: Normalized file extension.
+    """
+    ext = ext.lower()
+    if not ext.startswith("."):
+        ext = f".{ext}"
+    return ext
+
+
+def split_metric(metric: str) -> Tuple[str, Optional[int]]:
+    """Split a metric name such as `nDCG@10` into its name and cutoff (None without `@k`)."""
+    split = metric.split("@")
+    metric_name = split[0]
+    top_k = split[1] if len(split) > 1 else ""
+    top_k = int(top_k) if top_k else None
+    return metric_name, top_k
+
+
+def requires_hyperopt(model_config: "RecommenderConfig") -> bool:
+    """Whether a model configuration holds a search space (a list) for some
+    hyperparameter, so that it needs a hyperparameter search.
+
+    Args:
+        model_config (RecommenderConfig): The model configuration.
+
+    Returns:
+        bool: True if some hyperparameter is a search space.
+    """
+    excluded = {"meta", "early_stopping", "best_iteration", "name"}
+    for field_name in type(model_config).model_fields:
+        if field_name in excluded:
+            continue
+        if isinstance(getattr(model_config, field_name), list):
+            return True
+    return False

@@ -43,5 +43,35 @@ params_namespace_fail = {
     "invalid_pretrained_weights": generate_param_combinations(
         ["meta"],
         {"meta": [{"restore": True}, {"save_pretrained": True}]}
+    ),
+    # Recommendations come from a file or from a folder, the name only of a file
+    "invalid_external_recs": generate_param_combinations(
+        ["external_recs"],
+        {
+            "external_recs": [
+                {},
+                {"path": "recs.tsv", "folder": "recs"},
+                {"folder": "recs", "name": "recs"},
+                {"path": "recs.tsv", "id_space": "internal"}
+            ]
+        }
+    ),
+    # The recommendation lists must reach every cutoff
+    "invalid_top_k": generate_param_combinations(
+        ["evaluation"],
+        {"evaluation": [{"cutoffs": [10, 20], "top_k": 10}, {"cutoffs": [20], "top_k": 19}]}
+    ),
+    "invalid_device": generate_param_combinations(
+        ["device"],
+        {"device": ["tpu", "cuda:first", "1", "gpu"]}
+    ),
+    "invalid_logging": generate_param_combinations(
+        ["logging"],
+        {"logging": [{"console_level": "VERBOSE"}, {"file_level": 10}, {"max_bytes": -1}, {"backup_count": -1}]}
+    ),
+    # Restored weights are those of a single configuration
+    "restore_with_search_space": generate_param_combinations(
+        ["model"],
+        {"model": [{"neighborhood": [50, 100]}, {"neighborhood": ["quniform", 50, 100, 10]}]}
     )
 }

@@ -5,14 +5,16 @@ import numpy as np
 import psutil
 import torch
 
+from elliot.evaluation import Evaluator
+from elliot.evaluation.metrics import is_minimized
 from elliot.evaluation.protocol import CollectedRecs
 from elliot.hyperoptimization import get_trainer
 from elliot.hyperoptimization.early_stopping import EarlyStopping
 from elliot.hyperoptimization.trainer import (
     Trainer, TraditionalTrainer, GradientTrainer, PhasedTrainer, PretrainTrainer, GANTrainer
 )
-from elliot.namespace import RecommenderConfig
-from elliot.recommender.base_recommender import GANMixin, PretrainMixin
+from elliot.namespace import OutputConfig, RecommenderConfig
+from elliot.recommender.base_recommender import AbstractRecommender, GANMixin, PretrainMixin
 from elliot.utils.enums import ModelType
 
 from tests.hyperoptimization import params_trainer_fail as p
@@ -46,6 +48,11 @@ class _FakeModel(torch.nn.Module):
     manual_optimization = False
     scheduler = None
     name, name_param = "FakeModel", ""
+    seed = 42
+    # Named and checkpointed as a recommender
+    run_name = AbstractRecommender.run_name
+    checkpoint = AbstractRecommender.checkpoint
+    load_checkpoint = AbstractRecommender.load_checkpoint
 
     def __init__(self, losses=(1.0,), variants=()):
         super().__init__()
@@ -89,6 +96,10 @@ class _FakeNumpyModel:
     """Numpy model whose array, updated in place, counts the epochs it was trained for."""
 
     name, name_param = "FakeNumpyModel", ""
+    seed = 42
+    run_name = AbstractRecommender.run_name
+    checkpoint = AbstractRecommender.checkpoint
+    load_checkpoint = AbstractRecommender.load_checkpoint
 
     def __init__(self):
         self.weight = np.zeros(1)
@@ -160,37 +171,36 @@ class _FakeTraditionalModel:
 
 
 class _FakeEvaluator:
-    """Evaluator scoring the model as `values` at the epoch its weight counts, halved for its variant."""
+    """Evaluator scoring the model as `values` at the epoch its weight counts, halved for
+    its variant (scored as by the evaluator, `Evaluator.score_variants`)."""
+
+    score_variants = Evaluator.score_variants
 
     def __init__(self, model, values, metric):
         self._model, self._values, self._metric = model, values, metric
 
-    def get_needed_recommendations(self):
-        return 10
-
-    def eval(self, collected, dataset, evaluation_set):
+    def score(self, model, dataset, label="test", **kwargs):
         epoch = int(self._model.weight[0])
         score = self._values[epoch - 1] * getattr(self._model, "scale", 1.0)
-        return {10: {
-            f"{evaluation_set}_results": {self._metric: score},
-            f"{evaluation_set}_statistical_results": {}
+        return CollectedRecs(recs={}, ground_truth={}), {10: {
+            f"{label}_results": {self._metric: score},
+            f"{label}_statistical_results": {}
         }}
 
 
-def build_trainer(trainer_class, model, values, monkeypatch, metric="nDCG", **meta):
+def build_trainer(trainer_class, model, values, metric="nDCG", **meta):
     """A trainer of `model` for an epoch per value of its validation metric (`values`),
     without its heavy initialization and without collecting recommendations."""
-    monkeypatch.setattr(
-        "elliot.hyperoptimization.trainer.collect", lambda *args, **kwargs: CollectedRecs(recs={}, ground_truth={})
-    )
     trainer = trainer_class.__new__(trainer_class)
-    trainer.config = SimpleNamespace(random_seed=42, path_output_rec_weight="weights")
+    trainer.output_config = OutputConfig(recs="recs", weights="weights", performance="performance")
     trainer.model_config = RecommenderConfig(batch_size=1, epochs=len(values), meta=meta)
+    model.model_config = trainer.model_config
     trainer.logger = logging.getLogger("trainer")
     trainer.model = model
     trainer.optimizer = getattr(model, "optimizer", None)
     trainer.evaluator = _FakeEvaluator(model, values, metric)
     trainer._val_metric, trainer._val_k = metric, 10
+    trainer._minimize = is_minimized(metric)
     trainer._early_stopping = EarlyStopping(None)
     return trainer
 
@@ -213,14 +223,14 @@ class TestGetTrainer:
 class TestTrainer:
 
     @pytest.mark.parametrize("trainer_class", [Trainer, GradientTrainer])
-    def test_epoch_loss_is_mean(self, monkeypatch, trainer_class):
+    def test_epoch_loss_is_mean(self, trainer_class):
         model = _FakeModel(losses=[1.0, 2.0, 3.0])
-        trainer = build_trainer(trainer_class, model, [0.1], monkeypatch)
+        trainer = build_trainer(trainer_class, model, [0.1])
 
         assert trainer._train_epoch(0, [0, 1, 2]) == pytest.approx(2.0)
 
-    def test_epoch_loss_recorded(self, monkeypatch):
-        trainer = build_trainer(Trainer, _FakeModel(losses=[2.0]), [0.1, 0.5], monkeypatch)
+    def test_epoch_loss_recorded(self):
+        trainer = build_trainer(Trainer, _FakeModel(losses=[2.0]), [0.1, 0.5])
         trainer.train(dataset)
 
         # The loss of every validated epoch, and of every epoch for the trend
@@ -231,8 +241,8 @@ class TestTrainer:
         assert trainer.get_loss() == 2.0
 
     @pytest.mark.parametrize("model_class", [_FakeModel, _FakeNumpyModel])
-    def test_best_epoch_weights_restored(self, monkeypatch, model_class):
-        trainer = build_trainer(Trainer, model_class(), [0.1, 0.5, 0.2], monkeypatch)
+    def test_best_epoch_weights_restored(self, model_class):
+        trainer = build_trainer(Trainer, model_class(), [0.1, 0.5, 0.2])
         trainer.train(dataset)
 
         # Best validation result at the 2nd epoch: its weights, not the 3rd's, are kept,
@@ -240,16 +250,16 @@ class TestTrainer:
         assert float(trainer.model.weight[0]) == 2.0
         assert trainer.model_config.best_iteration == 2
 
-    def test_minimized_metric_best_is_lowest(self, monkeypatch):
-        trainer = build_trainer(Trainer, _FakeModel(), [0.9, 0.5, 0.7], monkeypatch, metric="RMSE")
+    def test_minimized_metric_best_is_lowest(self):
+        trainer = build_trainer(Trainer, _FakeModel(), [0.9, 0.5, 0.7], metric="RMSE")
         trainer.train(dataset)
 
         assert trainer.model.weight.item() == 2.0
         assert trainer.model_config.best_iteration == 2
 
-    def test_variants_reported(self, monkeypatch):
+    def test_variants_reported(self):
         model = _FakeModel(variants=["Half"])
-        trainer = build_trainer(Trainer, model, [0.2, 0.6, 0.4], monkeypatch)
+        trainer = build_trainer(Trainer, model, [0.2, 0.6, 0.4])
         report = trainer.train(dataset)
 
         # The variant at the best epoch, the 2nd, which leaves the model unchanged
@@ -265,8 +275,8 @@ class TestTrainer:
         assert report["test_results"][10]["nDCG"] == pytest.approx(0.6)
         assert report["test_variant_results"]["Half"][10]["nDCG"] == pytest.approx(0.3)
 
-    def test_no_variants_not_reported(self, monkeypatch):
-        trainer = build_trainer(Trainer, _FakeModel(), [0.1, 0.5], monkeypatch)
+    def test_no_variants_not_reported(self):
+        trainer = build_trainer(Trainer, _FakeModel(), [0.1, 0.5])
         report = trainer.train(dataset)
 
         assert "val_variant_results" not in report
@@ -281,18 +291,16 @@ class TestTrainerFailures:
         model.model_config = RecommenderConfig(**params)
 
         with pytest.raises(ValueError):
-            Trainer(SimpleNamespace(random_seed=42), model)
+            Trainer(model)
 
-    def test_variant_dropped_on_error(self, monkeypatch):
-        model = _FakeModel(variants=["Half"])
-        trainer = build_trainer(Trainer, model, [0.2], monkeypatch)
-        trainer.evaluator.eval = lambda *args, **kwargs: 1 / 0
+    @pytest.mark.parametrize("meta", [{"save_recs": True}, {"save_weights": True}])
+    def test_saving_without_output(self, meta):
+        model = _FakeModel()
+        model.model_config = RecommenderConfig(meta=meta)
 
-        with pytest.raises(ZeroDivisionError):
-            trainer._evaluate_variants(dataset, None, "val")
-
-        # The model scores as itself again
-        assert model.scale == 1.0
+        # The outputs of the model need the folders to write them to
+        with pytest.raises(ValueError, match="output"):
+            Trainer(model)
 
 
 class TestTraditionalTrainer:
@@ -301,7 +309,7 @@ class TestTraditionalTrainer:
     def test_builds_within_budget(self, monkeypatch, needed):
         monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=2000))
         model = _FakeTraditionalModel(needed)
-        trainer = build_trainer(TraditionalTrainer, model, [0.1], monkeypatch)
+        trainer = build_trainer(TraditionalTrainer, model, [0.1])
 
         assert trainer._train_epoch() == 0.0
         assert model.built
@@ -312,15 +320,15 @@ class TestTraditionalTrainerFailures:
     def test_over_budget_not_built(self, monkeypatch):
         monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=2000))
         model = _FakeTraditionalModel(1001)
-        trainer = build_trainer(TraditionalTrainer, model, [0.1], monkeypatch)
+        trainer = build_trainer(TraditionalTrainer, model, [0.1])
 
         with pytest.raises(MemoryError, match="^Building Traditional needs"):
             trainer._train_epoch()
         assert not model.built
 
-    def test_out_of_memory_while_building(self, monkeypatch):
+    def test_out_of_memory_while_building(self):
         model = _FakeTraditionalModel(error=MemoryError("Unable to allocate"))
-        trainer = build_trainer(TraditionalTrainer, model, [0.1], monkeypatch)
+        trainer = build_trainer(TraditionalTrainer, model, [0.1])
 
         with pytest.raises(MemoryError, match="^Building Traditional: Unable to allocate"):
             trainer._train_epoch()
@@ -328,26 +336,26 @@ class TestTraditionalTrainerFailures:
 
 class TestGradientTrainer:
 
-    def test_optimizer_steps_every_batch(self, monkeypatch):
+    def test_optimizer_steps_every_batch(self):
         model = _FakeModel(losses=[1.0, 1.0])
-        trainer = build_trainer(GradientTrainer, model, [0.1], monkeypatch)
+        trainer = build_trainer(GradientTrainer, model, [0.1])
         trainer._train_epoch(0, [0, 1])
 
         assert model.calls == ["train_step", "optimizer.step"] * 2
 
-    def test_scheduler_steps_every_epoch(self, monkeypatch):
+    def test_scheduler_steps_every_epoch(self):
         model = _FakeModel()
         model.scheduler = SimpleNamespace(steps=0)
         model.scheduler.step = lambda: setattr(model.scheduler, "steps", model.scheduler.steps + 1)
-        trainer = build_trainer(GradientTrainer, model, [0.1, 0.5], monkeypatch)
+        trainer = build_trainer(GradientTrainer, model, [0.1, 0.5])
         trainer.train(dataset)
 
         assert model.calls == ["dataloader"] + ["train_step", "optimizer.step"] * 2
         assert model.scheduler.steps == 2
 
-    def test_best_state(self, monkeypatch):
+    def test_best_state(self):
         model = _FakeModel()
-        trainer = build_trainer(GradientTrainer, model, [0.1], monkeypatch)
+        trainer = build_trainer(GradientTrainer, model, [0.1])
 
         with torch.no_grad():
             model.weight.fill_(2)
@@ -362,9 +370,9 @@ class TestGradientTrainer:
 
 class TestPretrainTrainer:
 
-    def test_pretrain_then_train(self, monkeypatch):
+    def test_pretrain_then_train(self):
         model = _FakePretrainModel()
-        trainer = build_trainer(PretrainTrainer, model, [0.1, 0.5, 0.2], monkeypatch)
+        trainer = build_trainer(PretrainTrainer, model, [0.1, 0.5, 0.2])
         report = trainer.train(dataset)
 
         # Every pretraining epoch first, then the training ones, all on the same dataloader
@@ -381,17 +389,9 @@ class TestPretrainTrainer:
         assert trainer.model_config.best_iteration == 2
         assert report["val_results"][10]["nDCG"] == 0.5
 
-    def test_skipped_on_restore(self, monkeypatch):
+    def test_saved(self):
         model = _FakePretrainModel()
-        trainer = build_trainer(PretrainTrainer, model, [0.1], monkeypatch, restore=True)
-        trainer.restore_weights = lambda dataset, evaluation_set: {}
-        trainer.train(dataset)
-
-        assert model.calls == [] and trainer._pretrain_history == []
-
-    def test_saved(self, monkeypatch):
-        model = _FakePretrainModel()
-        trainer = build_trainer(PretrainTrainer, model, [0.1], monkeypatch, save_pretrained=True)
+        trainer = build_trainer(PretrainTrainer, model, [0.1], save_pretrained=True)
         written = {}
 
         def write_model(**kwargs):
@@ -407,10 +407,11 @@ class TestPretrainTrainer:
             + ["write_model"] + ["train_step", "optimizer.step"]
         )
         assert written["prefix"] == "pretrained-weights" and set(written["obj"]) == {"weight"}
+        assert written["save_folder"] == "weights"
 
-    def test_loaded(self, monkeypatch):
+    def test_loaded(self):
         model = _FakePretrainModel()
-        trainer = build_trainer(PretrainTrainer, model, [0.1], monkeypatch, load_pretrained="weights.pth")
+        trainer = build_trainer(PretrainTrainer, model, [0.1], load_pretrained="weights.pth")
         trainer.reader = SimpleNamespace(read_model=lambda path, ext: {"weight": torch.zeros(1)})
         trainer.train(dataset)
 
@@ -429,9 +430,9 @@ class TestPhasedTrainer:
 
 class TestPhasedTrainerFailures:
 
-    def test_no_phases(self, monkeypatch):
+    def test_no_phases(self):
         # The phases of the pretraining are declared by each procedure
-        trainer = build_trainer(PhasedTrainer, _FakeModel(), [0.1], monkeypatch)
+        trainer = build_trainer(PhasedTrainer, _FakeModel(), [0.1])
 
         with pytest.raises(NotImplementedError):
             trainer.train(dataset)
@@ -439,9 +440,9 @@ class TestPhasedTrainerFailures:
 
 class TestGANTrainer:
 
-    def test_pretrain_then_train(self, monkeypatch):
+    def test_pretrain_then_train(self):
         model = _FakeGANModel()
-        trainer = build_trainer(GANTrainer, model, [0.1], monkeypatch)
+        trainer = build_trainer(GANTrainer, model, [0.1])
         trainer.train(dataset)
 
         assert model.calls == [

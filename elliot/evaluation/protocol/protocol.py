@@ -1,11 +1,11 @@
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Union
 from torch.utils.data import Dataset, DataLoader
 
 from elliot.dataset import DataSet
 from elliot.evaluation.protocol.targets import EvalTargets
 from elliot.evaluation.protocol.candidates import NegativeSampler
 from elliot.evaluation.protocol.datasets import NegEvalDataset, FullEvalDataset
-from elliot.namespace import ExperimentConfig
+from elliot.namespace import ExperimentConfig, ProtocolConfig, as_config
 from elliot.utils import logging
 from elliot.utils.enums import EvalTarget, SessionStrategy
 
@@ -21,16 +21,37 @@ class EvalProtocol:
     models evaluated under different session strategies (FLAT and SESSION_ONLY) on
     the same fold are always scored against the exact same negative items.
 
+    It receives only what it uses, so it can be built without an experiment;
+    `prepare_protocols` builds those of an experiment's folds from its configuration.
+
     Args:
-        config (ExperimentConfig): Experiment configuration object.
         dataset (DataSet): The fold's train/eval data.
+        protocol_config (ProtocolConfig | dict, optional): The evaluation protocol (target,
+            masking of the seen items, negative sampling, user filter). Defaults to
+            full ranking of every eval item, seen items masked.
+        seed (int): Random seed of the eval rows and of the negatives. Defaults to 42.
+        segmented (bool): Whether the fold's data is segmented into sessions (loaded
+            with `session_strategy: session_only`), which SESSION_ONLY evaluation
+            needs. Defaults to False.
+        align_with_sessions (bool): Whether the eval rows of FLAT models follow the
+            sessions, so that they match those of SESSION_ONLY models evaluated in the
+            same experiment. Defaults to False.
     """
 
-    def __init__(self, config: ExperimentConfig, dataset: DataSet):
+    def __init__(
+        self,
+        dataset: DataSet,
+        protocol_config: Optional[Union[ProtocolConfig, dict]] = None,
+        seed: int = 42,
+        segmented: bool = False,
+        align_with_sessions: bool = False
+    ):
         # Initializing variables
-        self.config = config
-        self.eval_protocol_config = config.evaluation.protocol
+        self.protocol_config = as_config(ProtocolConfig, protocol_config if protocol_config is not None else {})
         self.dataset = dataset
+        self.seed = seed
+        self.segmented = segmented
+        self.align_with_sessions = align_with_sessions
 
         self._cached_datasets: Dict[SessionStrategy, Dataset] = {}
 
@@ -44,7 +65,7 @@ class EvalProtocol:
         test set, while validation keeps a single, deterministic and cheap target per
         sequence (LAST), unless every item is a target (ALL).
         """
-        target = self.eval_protocol_config.target
+        target = self.protocol_config.target or EvalTarget.ALL
 
         if self.dataset.evaluation_set != "test" and target != EvalTarget.ALL:
             target = EvalTarget.LAST
@@ -54,7 +75,7 @@ class EvalProtocol:
     @property
     def mask_seen(self) -> bool:
         """Whether already-seen items are excluded from full-ranking recommendations."""
-        return self.eval_protocol_config.mask_seen
+        return self.protocol_config.mask_seen
 
     def get_eval_dataloader(
         self,
@@ -81,10 +102,7 @@ class EvalProtocol:
         """
         strategy = SessionStrategy(session_strategy or SessionStrategy.FLAT)
 
-        if (
-            strategy == SessionStrategy.SESSION_ONLY
-            and self.config.data_config.session_strategy != SessionStrategy.SESSION_ONLY
-        ):
+        if strategy == SessionStrategy.SESSION_ONLY and not self.segmented:
             raise ValueError("SESSION_ONLY evaluation needs a dataset segmented into sessions: "
                              "set `data_config.session_strategy: session_only`.")
 
@@ -122,14 +140,14 @@ class EvalProtocol:
             inv_mappings=self.dataset.get_inverse_mappings(),
             strategy=strategy,
             target=target,
-            seed=self.config.random_seed,
-            align_with_sessions=self.config.mixes_session_strategies,
-            user_filter=self.eval_protocol_config.user_filter
+            seed=self.seed,
+            align_with_sessions=self.align_with_sessions,
+            user_filter_config=self.protocol_config.user_filter
         )
 
         # Negative-sampled evaluation: rows don't own a private negative sample,
         # every row broadcasts its owning user's single, once-sampled list
-        if self.eval_protocol_config.negative_sampling is not None:
+        if self.protocol_config.negative_sampling is not None:
             if self._user_negatives is None:
                 self.sample_user_negatives()
 
@@ -153,9 +171,9 @@ class EvalProtocol:
         `_build_eval_dataset()` never re-samples: it always reads from (and broadcasts)
         this single cache.
         """
-        if self.eval_protocol_config.negative_sampling is not None:
+        if self.protocol_config.negative_sampling is not None:
             sampler = NegativeSampler(
-                neg_sampling_config=self.eval_protocol_config.negative_sampling,
+                neg_sampling_config=self.protocol_config.negative_sampling,
                 mappings=self.dataset.get_mappings(),
                 inv_mappings=self.dataset.get_inverse_mappings(),
                 num_users=self.dataset.train_set.dims[0],
@@ -164,6 +182,7 @@ class EvalProtocol:
                 eval_pos_items=self.dataset.eval_set.get_positive_items(),
                 evaluation_set=self.dataset.evaluation_set,
                 fold_index=self.dataset.fold_index,
+                seed=self.seed,
             )
             self._user_negatives = sampler.sample()
 
@@ -192,7 +211,13 @@ def prepare_protocols(
 
     def prepare(dataset: DataSet):
         if id(dataset) not in prepared:
-            dataset.protocol = EvalProtocol(config, dataset)
+            dataset.protocol = EvalProtocol(
+                dataset,
+                protocol_config=config.evaluation.protocol,
+                seed=config.random_seed,
+                segmented=config.data_config.session_strategy == SessionStrategy.SESSION_ONLY,
+                align_with_sessions=config.mixes_session_strategies
+            )
             dataset.protocol.sample_user_negatives()
             prepared.add(id(dataset))
 

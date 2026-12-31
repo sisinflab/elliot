@@ -1,9 +1,8 @@
 import pytest
-from types import SimpleNamespace
 
 from elliot.dataset.modular_loaders import AbstractLoader
 from elliot.dataset.samplers import InteractionSampler
-from elliot.evaluation.metrics import BaseMetric
+from elliot.evaluation.metrics import SystemMetric
 from elliot.namespace import build_namespace
 from elliot.recommender import NumpyRecommender
 from elliot.utils.registry import side_info_registry, sampler_registry, metric_registry, model_registry
@@ -28,9 +27,9 @@ def _sample_config(config_dict=None):
 class CustomLoader(AbstractLoader):
     custom_param: int
 
-    def __init__(self, users, items, ns):
-        super().__init__(users, items, ns)
-        self.custom_param = ns.custom_param
+    def __init__(self, users, items, side_info_config):
+        super().__init__(users, items, side_info_config)
+        self.custom_param = side_info_config.custom_param
 
     def discover(self):
         pass
@@ -56,23 +55,19 @@ class CustomSampler(InteractionSampler):
 
 
 @metric_registry.register()
-class CustomMetric(BaseMetric):
-    def __init__(
-        self,
-        recommendations,
-        config,
-        params,
-        eval_objects
-    ):
-        super().__init__(recommendations, config, params, eval_objects)
+class CustomMetric(SystemMetric):
+    scale: float = 1.0
+
+    def eval(self, recommendations, context):
+        return self.scale * len(recommendations)
 
 
 @model_registry.register()
 class CustomRecommender(NumpyRecommender):
     custom_param: float
 
-    def __init__(self, params, seed, interactions, *args, **kwargs):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+    def __init__(self, model_config, seed, interactions, *args, **kwargs):
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
 
     def train_step(self, batch, *args):
         pass
@@ -115,7 +110,7 @@ class TestSingletonRegistries:
             name=loader_name,
             users=set(),
             items=set(),
-            ns=custom_loader_config
+            side_info_config=custom_loader_config
         )
         assert custom_loader.custom_param == 1
         assert custom_loader.provides == ""
@@ -150,7 +145,7 @@ class TestSingletonRegistries:
         config_data = _sample_config({
             **_experiment_config,
             "evaluation": {
-                "simple_metrics": [metric_name],
+                "metrics": [{"metric": metric_name, "scale": 2}],
             },
             "models": {
                 "ItemKNN": {
@@ -161,22 +156,13 @@ class TestSingletonRegistries:
 
         config = build_namespace(config_path=config_path, config_data=config_data)
 
-        assert metric_name in config.evaluation.simple_metrics
+        assert config.evaluation.metrics[0].metric == metric_name
+        assert config.evaluation.metrics[0].params == {"scale": 2}
 
-        custom_metric = metric_registry.get(
-            name=metric_name,
-            recommendations={},
-            config=config,
-            params=config.models["ItemKNN"],
-            eval_objects=SimpleNamespace()
-        )
+        custom_metric = metric_registry.get(name=metric_name, scale=2)
 
         assert custom_metric.name == metric_name
-        assert custom_metric._recommendations == {}
-        assert custom_metric._config == config
-        assert custom_metric._params == config.models["ItemKNN"]
-        assert custom_metric._evaluation_objects == SimpleNamespace()
-        assert custom_metric._additional_data is None
+        assert custom_metric.compute({"u": []}, None) == {metric_name: 2.0}
 
     def test_model_registry(self):
         model_name = CustomRecommender.__name__
@@ -199,7 +185,7 @@ class TestSingletonRegistries:
 
         custom_recommender = model_registry.get(
             name=model_name,
-            params=recommender_config,
+            model_config=recommender_config,
             interactions=interactions,
             seed=42
         )
@@ -249,7 +235,7 @@ class TestSingletonRegistriesFailures:
         config_data = _sample_config({
             **_experiment_config,
             "evaluation": {
-                "simple_metrics": [metric_name]
+                "metrics": [metric_name]
             },
             "models": {
                 "ItemKNN": {
@@ -258,18 +244,11 @@ class TestSingletonRegistriesFailures:
             }
         })
 
-        config = build_namespace(config_path=config_path, config_data=config_data)
-
-        assert metric_name not in config.evaluation.simple_metrics
+        with pytest.raises(ValueError, match=metric_name):
+            build_namespace(config_path=config_path, config_data=config_data)
 
         with pytest.raises(ValueError):
-            metric_registry.get(
-                name=metric_name,
-                recommendations={},
-                config=config,
-                params=config.models["ItemKNN"],
-                eval_objects=SimpleNamespace()
-            )
+            metric_registry.get(name=metric_name)
 
     def test_missing_model_registry(self):
         model_name = "MissingModel"
@@ -289,7 +268,7 @@ class TestSingletonRegistriesFailures:
         with pytest.raises(ValueError):
             model_registry.get(
                 name=model_name,
-                params=None,
+                model_config=None,
                 interactions=interactions,
                 seed=42
             )

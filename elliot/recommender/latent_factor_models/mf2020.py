@@ -49,13 +49,13 @@ class AbstractMF2020(NumpyRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
 
         # Embeddings
         self._user_factors = np.empty((self._num_users, self.factors), dtype=np.float32)
@@ -114,13 +114,13 @@ class AbstractMF2020(NumpyRecommender):
 class MF2020(AbstractMF2020):
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
 
     def train_step(self, batch, *args):
         batch = [x.numpy() for x in batch]
@@ -161,13 +161,13 @@ class MF2020(AbstractMF2020):
 class MF2020Batch(AbstractMF2020):
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
 
     def train_step(self, batch, *args):
         u_idx, i_idx, rating = tuple(x.numpy() for x in batch)

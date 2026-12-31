@@ -1,24 +1,11 @@
 from itertools import product
-# import functools
-# import time
 
+from elliot.dataset import Splitter
+from elliot.utils.enums import DataLoadingStrategy
 from elliot.utils.folder import parent_dir
 
 
 test_path = parent_dir(__file__)
-
-
-# def time_single_test(func):
-#     @functools.wraps(func)
-#     def wrapper(*args, **kwargs):
-#         start = time.perf_counter()
-#         try:
-#             return func(*args, **kwargs)
-#         finally:
-#             end = time.perf_counter()
-#             duration = end - start
-#             print(f"[{func.__name__}] executed in {duration:.4f} seconds")
-#     return wrapper
 
 
 def generate_param_combinations(key_list, values, base=None):
@@ -38,3 +25,17 @@ def generate_param_combinations(key_list, values, base=None):
             config = {**base, **overrides}
             result.append(config)
     return result
+
+
+def build_folds(loader, config):
+    """The folds of an experiment, as `run_experiment` builds them: a single dataset
+    split by a `Splitter`, the splits read from disk as they are."""
+    splits = None
+    if config.data_config.strategy == DataLoadingStrategy.DATASET:
+        splits = Splitter(
+            loader.dataframe,
+            config.splitting,
+            seed=config.random_seed,
+            has_real_timestamps=loader.has_real_timestamps
+        ).process_splitting()
+    return loader.build(splits)

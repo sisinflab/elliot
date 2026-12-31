@@ -1,4 +1,8 @@
-from tests import generate_param_combinations
+from elliot.utils.folder import path_joiner
+from tests import test_path, generate_param_combinations
+
+
+external_dataset_path = path_joiner(test_path, "recommender", "external", "dataset.tsv")
 
 
 # Similarity
@@ -58,5 +62,20 @@ params_gbce_loss_fail = {
             "t": [-0.1, 1.5]
         },
         base={"neg_samples": 4, "num_items": 10, "t": 0.5}
+    )
+}
+
+
+# External recommendations
+
+params_external_recs_fail = {
+    # A file with no row, or without the user and item columns
+    "invalid_file": generate_param_combinations(
+        ["content"],
+        {"content": ["", "u1\n"]}
+    ),
+    "invalid_id_space": generate_param_combinations(
+        ["id_space"],
+        {"id_space": ["internal", None]}
     )
 }

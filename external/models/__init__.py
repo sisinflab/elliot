@@ -9,7 +9,6 @@ def import_model_by_backend(tensorflow_cmd, pytorch_cmd):
 
 
 from .most_popular import MostPop
-from .Proxy import ProxyRecommender
 from .msap import MSAPMF
 from .AdversarialMF import AdversarialMF
 from .ktup import KTUP

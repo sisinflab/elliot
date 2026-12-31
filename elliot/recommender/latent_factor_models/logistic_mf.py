@@ -52,13 +52,13 @@ class LogisticMF(TorchRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super(LogisticMF, self).__init__(params, seed, interactions, *args, **kwargs)
+        super(LogisticMF, self).__init__(model_config, seed, interactions, *args, **kwargs)
 
         # Embeddings
         self.Gu = nn.Embedding(self._num_users, self.factors, dtype=torch.float32)

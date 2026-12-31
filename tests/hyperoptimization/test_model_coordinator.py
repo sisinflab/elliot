@@ -2,11 +2,14 @@ import pytest
 from hyperopt import STATUS_OK
 
 from elliot.dataset import DataSetLoader
+from elliot.evaluation import Evaluator
 from elliot.evaluation.protocol import prepare_protocols
 from elliot.hyperoptimization import ModelCoordinator
 from elliot.namespace import build_namespace
 from elliot.utils.folder import path_joiner
+from elliot.utils.registry import model_registry
 
+from tests import build_folds
 from tests.hyperoptimization import params_hyperoptimization_fail as p, hyperopt_dataset_path
 
 current_path = path_joiner(__file__)
@@ -27,15 +30,17 @@ def get_coordinator(model_name, model_dict, splitting=no_validation, **experimen
                 "reader": {"header": True}
             },
             "splitting": splitting,
-            "evaluation": {"cutoffs": [5], "simple_metrics": ["nDCG"]},
-            "top_k": 5,
+            "evaluation": {"cutoffs": [5], "metrics": ["nDCG"]},
             "models": {model_name: model_dict}
         }
     }
     config = build_namespace(config_path=current_path, config_data=config_data)
-    val_data, main_data = DataSetLoader(config=config).build()
+    val_data, main_data = build_folds(DataSetLoader.from_config(config), config)
     prepare_protocols(config, val_data, main_data)
-    return ModelCoordinator(val_data[0], main_data[0], config, config.models[model_name], model_name, 0)
+    return ModelCoordinator(
+        model_registry.get_class(model_name), config.models[model_name], val_data[0], main_data[0],
+        Evaluator(config.evaluation), config.random_seed, config.output
+    )
 
 
 class TestModelCoordinator:
@@ -103,29 +108,17 @@ class TestModelCoordinator:
         assert payload["trend"]["pretrain_epochs"] == [1]
         assert len(payload["trend"]["pretrain_loss"]) == 1
 
-    def test_objective_gan(self):
-        coordinator = get_coordinator("IRGAN", {
-            "epochs": 1,
-            "factors": [4, 8],
-            "d_pretrain_epochs": 1,
-            "g_pretrain_epochs": 1,
-            "g_steps": 1
-        })
-
-        payload = coordinator.objective({"factors": 4})
-
-        # The discriminator, then the generator, pretrained before the validated epoch
-        assert payload["status"] == STATUS_OK
-        assert payload["trend"]["pretrain_epochs"] == [1, 2]
-        assert payload["trend"]["val_epochs"] == [1]
-
     def test_objective_gan_pretrained(self, tmp_path):
         model = {"epochs": 1, "factors": [4, 8], "d_pretrain_epochs": 1, "g_pretrain_epochs": 1}
 
-        # Pretrained, its weights saved before its training
-        get_coordinator(
-            "IRGAN", {**model, "meta": {"save_pretrained": True}}, path_output_rec_weight=str(tmp_path)
+        # The discriminator, then the generator, pretrained before the validated epoch,
+        # their weights saved before the training
+        payload = get_coordinator(
+            "IRGAN", {**model, "meta": {"save_pretrained": True}}, output={"weights": str(tmp_path)}
         ).objective({"factors": 4})
+        assert payload["status"] == STATUS_OK
+        assert payload["trend"]["pretrain_epochs"] == [1, 2]
+        assert payload["trend"]["val_epochs"] == [1]
         saved = list(tmp_path.glob("pretrained-weights-IRGAN*.pth"))
         assert len(saved) == 1
 
@@ -154,7 +147,7 @@ class TestModelCoordinator:
         payload = coordinator.objective({"neighborhood": 3})
 
         # The model is reused for testing only when trained on the test fold's own train
-        assert ("best_model" in payload) == reused
+        assert ("trainer" in payload) == reused
 
     def test_single(self):
         coordinator = get_coordinator("ItemKNN", {"neighborhood": 3})
@@ -169,9 +162,10 @@ class TestModelCoordinator:
     def test_train(self):
         coordinator = get_coordinator("ItemKNN", {"neighborhood": [3, 5]}, with_validation)
 
-        model = coordinator.train({"neighborhood": 5})
+        trainer = coordinator.train({"neighborhood": 5})
 
-        assert model.neighborhood == 5
+        assert trainer.model.neighborhood == 5
+        assert trainer.evaluator is coordinator.evaluator
 
 
 class TestModelCoordinatorFailures:
@@ -182,13 +176,6 @@ class TestModelCoordinatorFailures:
 
         with pytest.raises(ValueError):
             coordinator.objective({"neighborhood": params["neighborhood"]})
-
-    @pytest.mark.parametrize("params", p["pretrained_without_pretraining"])
-    def test_pretrained_without_pretraining(self, params):
-        coordinator = get_coordinator("ItemKNN", {"neighborhood": [3, 5], "meta": params["meta"]})
-
-        with pytest.raises(ValueError, match="has no pretraining"):
-            coordinator.objective({"neighborhood": 3})
 
 
 if __name__ == "__main__":

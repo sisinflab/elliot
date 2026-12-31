@@ -71,6 +71,13 @@ def _timestamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
 
 
+def _top_k(config) -> int:
+    """The length of the recommendation lists of the experiment: `evaluation.top_k`,
+    or its largest cutoff."""
+    evaluation = config.evaluation
+    return evaluation.top_k if evaluation.top_k is not None else max(evaluation.cutoffs or [10])
+
+
 def _base_name(config) -> str:
     """Build the base name used for W&B run and group naming.
 
@@ -348,7 +355,7 @@ def log_trial(
     )
     run_config = {
         "dataset": config.dataset,
-        "top_k": config.top_k,
+        "top_k": _top_k(config),
         "random_seed": config.random_seed,
         "model_name": model_name,
         "test_fold": int(test_fold_index) + 1,
@@ -551,7 +558,7 @@ def _log_summary_table(config):
         name=run_name,
         config={
             "dataset": config.dataset,
-            "top_k": config.top_k,
+            "top_k": _top_k(config),
             "random_seed": config.random_seed,
             "summary_type": "test_results_comparison",
         },

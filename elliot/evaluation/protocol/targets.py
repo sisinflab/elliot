@@ -49,7 +49,7 @@ class EvalTargets:
         align_with_sessions (bool): FLAT only: also drop the rows whose target opens an
             eval session, which SESSION_ONLY evaluation can never score (they have no
             session prefix). Defaults to False.
-        user_filter (UserFilterConfig, optional): The file listing the only users whose
+        user_filter_config (UserFilterConfig, optional): The file listing the only users whose
             rows are kept (one id per line, in its `id_space`). Defaults to None (keeping
             every user), as does a config with no `path`.
     """
@@ -65,7 +65,7 @@ class EvalTargets:
         target: EvalTarget,
         seed: int = 42,
         align_with_sessions: bool = False,
-        user_filter: Optional[UserFilterConfig] = None
+        user_filter_config: Optional[UserFilterConfig] = None
     ):
         if strategy == SessionStrategy.SESSION_ONLY and target in (EvalTarget.ALL, EvalTarget.FIRST):
             raise ValueError(
@@ -73,7 +73,7 @@ class EvalTargets:
             )
 
         self.logger = logging.get_logger(self.__class__.__name__)
-        self.reader = Reader(self.logger)
+        self.reader = Reader()
 
         # Initializing variables
         self._u_map, self._i_map = mappings
@@ -84,7 +84,7 @@ class EvalTargets:
         self.strategy = strategy
         self.target = target
         self.align_with_sessions = align_with_sessions
-        self.user_filter = self._load_user_filter(user_filter)
+        self.user_filter = self._load_user_filter(user_filter_config)
         self.multi_row = strategy == SessionStrategy.SESSION_ONLY or target == EvalTarget.SUCCESSIVE
 
         self._build_rows(eval_data, history, np.random.default_rng(seed))

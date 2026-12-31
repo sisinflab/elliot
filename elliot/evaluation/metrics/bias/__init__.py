@@ -1,5 +1,11 @@
-from .arp import ARP
-from .aplt import APLT
+"""
+The popularity bias metrics.
+"""
+
 from .aclt import ACLT
-from .pop_rsp import PopRSP, ExtendedPopRSP
-from .pop_reo import PopREO, ExtendedPopREO
+from .aplt import APLT
+from .arp import ARP
+from .pop_reo import PopREO
+from .extended_pop_reo import ExtendedPopREO
+from .pop_rsp import PopRSP
+from .extended_pop_rsp import ExtendedPopRSP

@@ -444,13 +444,13 @@ class KGRec(KnowledgeAwareMixin, GraphMixin, TorchRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super(KGRec, self).__init__(params, seed, interactions, *args, **kwargs)
+        super(KGRec, self).__init__(model_config, seed, interactions, *args, **kwargs)
 
         # Relation-id 0 is reserved here for the "interacts" relation, so the
         # attention-based graph convolution can size its per-relation weight to

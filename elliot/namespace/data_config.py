@@ -31,6 +31,8 @@ class DataConfig(BaseConfig):
             pair, resolving repeats to the most recent one by timestamp (falling back to the
             dataframe's own row order when no `timestamp` column is present).
         sequential (bool): Whether to load sequential or interactions data. Defaults to False.
+        binarize (bool): Whether to set every rating to 1 (implicit feedback). Defaults
+            to False; ratings are set to 1 anyway when the data has none.
         session_strategy (SessionStrategy): Whether to segment interactions into sessions
             (SESSION_ONLY) or keep each user's whole history as a single flat sequence (FLAT).
         reader (Any): Reading configuration.
@@ -42,6 +44,7 @@ class DataConfig(BaseConfig):
     dataset_path: Optional[str] = None
     remove_duplicates: bool = False
     sequential: bool = False
+    binarize: bool = False
     session_strategy: SessionStrategy = SessionStrategy.FLAT
     reader: Any = Field(default={}, exclude=True)
     side_information: List[Any] = []

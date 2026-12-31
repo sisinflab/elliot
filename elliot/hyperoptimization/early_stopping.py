@@ -1,7 +1,7 @@
 from typing import List, Tuple, Dict, Optional
-import logging as pylog
 
-from elliot.namespace import EarlyStoppingConfig, split_metric, MINIMIZED_METRICS
+from elliot.evaluation.metrics import canonical_metric_name, is_minimized
+from elliot.namespace import EarlyStoppingConfig, split_metric
 from elliot.utils import logging
 
 
@@ -28,7 +28,7 @@ class EarlyStopping:
     .. code:: yaml
 
       evaluation:
-        simple_metrics: [nDCG, Recall]
+        metrics: [nDCG, Recall]
       models:
         BPRMF:
           early_stopping:
@@ -38,11 +38,10 @@ class EarlyStopping:
             min_delta: 0.01
             rel_delta: 0.05
             baseline: 0.01
-            verbose: True|False
     """
 
     def __init__(self, early_stopping_config: Optional[EarlyStoppingConfig] = None):
-        self.logger = logging.get_logger(self.__class__.__name__, pylog.DEBUG)
+        self.logger = logging.get_logger(self.__class__.__name__)
 
         # Do not activate early stopping without any configuration
         if early_stopping_config is None:
@@ -56,11 +55,12 @@ class EarlyStopping:
             if monitor == "loss":
                 self.metric, self.metric_k = "", None
             else:
-                self.metric, self.metric_k = split_metric(monitor)
+                metric, self.metric_k = split_metric(monitor)
+                self.metric = canonical_metric_name(metric)
 
             # Automatically set mode to 'min' or 'max' based on the selected metric
             if self.mode in (None, "auto"):
-                minimized = monitor == "loss" or self.metric.upper() in MINIMIZED_METRICS
+                minimized = monitor == "loss" or is_minimized(self.metric)
                 self.mode = "min" if minimized else "max"
 
             # Other parameters
@@ -69,8 +69,6 @@ class EarlyStopping:
             self.min_delta = early_stopping_config.min_delta
             self.rel_delta = early_stopping_config.rel_delta
             self.baseline = early_stopping_config.baseline
-
-            self.verbose = early_stopping_config.verbose
 
             self.active = True
 
@@ -128,11 +126,9 @@ class EarlyStopping:
                 [name for name, v in conds.items() if v]
             )
 
-            if self.verbose:
-                self.logger.info(f"Analyzed pair ({a:.5f}, {b:.5f}) -> {conds}")
+            self.logger.debug(f"Analyzed pair ({a:.5f}, {b:.5f}) -> {conds}")
 
-        if self.verbose:
-            self.logger.info(f"Check List: {checks}")
+        self.logger.debug(f"Check List: {checks}")
 
         return True if all(checks) else False, triggered_conditions
 

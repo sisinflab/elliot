@@ -40,11 +40,6 @@ params_hyperoptimization_fail = {
     "invalid_param_values": generate_param_combinations(
         ["neighborhood"],
         {"neighborhood": [12.5, "invalid", None]}
-    ),
-    # Pretrained weights of a model without pretraining
-    "pretrained_without_pretraining": generate_param_combinations(
-        ["meta"],
-        {"meta": [{"save_pretrained": True}, {"load_pretrained": "weights.pth"}]}
     )
 }
 
@@ -72,15 +67,18 @@ params_trainer_fail = {
 
 params_early_stopping_fail = {
     "invalid": generate_param_combinations(
-        [("monitor", "patience", "mode", "min_delta", "rel_delta", "baseline", "verbose")],
+        ["monitor", "patience", "mode", "min_delta", "rel_delta", "baseline"],
         {
-            "monitor": ["loss", -3],
-            "patience": [3, "invalid"],
-            "mode": ["min", "invalid", [3]],
-            "min_delta": [0.01, -3, "invalid"],
-            "rel_delta": [0.05, -3, [3]],
-            "baseline": [0.04, -3, "invalid"],
-            "verbose": [True, "invalid"]
+            "monitor": [-3],
+            "patience": ["invalid"],
+            "mode": ["invalid", [3]],
+            "min_delta": [-3, "invalid"],
+            "rel_delta": [-3, [3]],
+            "baseline": [-3, "invalid"]
+        },
+        base={
+            "monitor": "loss", "patience": 3, "mode": "min", "min_delta": 0.01,
+            "rel_delta": 0.05, "baseline": 0.04
         }
     )
 }

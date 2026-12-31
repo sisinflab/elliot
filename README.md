@@ -113,7 +113,7 @@ from elliot.run import run_experiment
 run_experiment("configuration/file/path")
 
 # Hydra-driven overrides can tweak values without editing the file
-run_experiment("configuration/file/path", config_overrides=["experiment.top_k=20"])
+run_experiment("configuration/file/path", config_overrides=["experiment.evaluation.cutoffs=[10,20]"])
 ```
 
 The following file is a simple configuration for an experimental setup. It contains all the instructions to get 
@@ -122,10 +122,10 @@ the MovieLens-1M catalog from a specific path and perform a train test split in 
 This experiment provides a hyperparameter optimization with a grid search strategy for an Item-KNN model. Grid search is
 enabled via ``hyper_opt_alg: grid`` and discrete value lists. It indicates that two different models equipped with two
 different neighbors' values will be trained and compared to select the best configuration. Moreover, 
-this configuration obliges Elliot to save the recommendation lists with at most 10 items per user as suggest by top_k property.
+this configuration obliges Elliot to save the recommendation lists with at most 10 items per user, as long as the largest cutoff.
 
 In this basic experiment, only a simple metric is considered in the final evaluation study. The candidate metric is nDCG 
-for a cutoff equal to top_k, unless otherwise noted.
+for a cutoff of 10.
 
 ```yaml
 experiment:
@@ -145,8 +145,8 @@ experiment:
       neighbors: [50, 100]
       similarity: cosine
   evaluation:
-    simple_metrics: [nDCG]
-  top_k: 10
+    metrics: [nDCG]
+    cutoffs: [10]
 ```
 
 Note: when using Hyperopt distributions (e.g., ``loguniform``), set ``hyper_max_evals`` explicitly.

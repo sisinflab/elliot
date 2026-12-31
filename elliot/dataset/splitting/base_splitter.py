@@ -3,11 +3,11 @@ import pandas as pd
 import numpy as np
 import math
 
-from elliot.namespace import SplittingConfig, SplittingSingleConfig, check_range
+from elliot.namespace import SplittingConfig, SplittingSingleConfig, as_config, check_range
 from elliot.dataset import rank_within_groups, stable_group_order
 from elliot.utils.enums import SplittingStrategy
 from elliot.utils.write import Writer
-from elliot.utils import logging as elog
+from elliot.utils import logging
 
 
 class Splitter:
@@ -18,15 +18,18 @@ class Splitter:
     This class is designed to work with user-item interaction data in a recommender systems context,
     where splitting must often respect user-level chronology.
 
+    It receives only what it uses, so it can be built without an experiment: it splits
+    the data a `DataSetLoader` loaded (`loader.dataframe`), and `loader.build(splits)`
+    turns its splits into the folds.
+
     Args:
         data (pd.DataFrame): The dataset to be split, typically containing at least
             'userId' and 'timestamp' columns.
-        splitting_config (SplittingConfig): Object containing configuration
-            for the desired splitting strategy.
-        random_seed (int): Random seed, for reproducibility; default is 42.
+        splitting_config (SplittingConfig | dict): The splitting strategies.
+        seed (int): Random seed, for reproducibility; default is 42.
         has_real_timestamps (bool): Whether 'timestamp' holds real, cross-user-comparable
             timestamps rather than a synthetic per-user order key (e.g. for sequence data
-            loaded without real timestamps, see `DataConfig.has_real_timestamps`).
+            loaded without real timestamps: `DataSetLoader.has_real_timestamps`).
             Defaults to True.
 
     Supported splitting strategies:
@@ -64,7 +67,8 @@ class Splitter:
         Splitting is required and will be applied only if `data_config.strategy` is set to 'dataset'.
         When `data` carries a `sessionId` column, every splitting strategy operates at session
         granularity: a whole session is always assigned to the same side of a split, never divided
-        between train and test (or train and validation).
+        between train and test (or train and validation): users with a single session can never
+        be split (a `DataSetLoader` drops them).
     """
 
     splitting_config: SplittingConfig
@@ -72,16 +76,16 @@ class Splitter:
     def __init__(
         self,
         data: pd.DataFrame,
-        splitting_config: SplittingConfig,
-        random_seed: int = 42,
+        splitting_config: Union[SplittingConfig, dict],
+        seed: int = 42,
         has_real_timestamps: bool = True
     ):
-        self.logger = elog.get_logger(self.__class__.__name__, seed=random_seed)
-        self.writer = Writer(self.logger)
+        self.logger = logging.get_logger(self.__class__.__name__, seed=seed)
+        self.writer = Writer()
 
         # Initializing variables
         self.data = data
-        self.splitting_config = splitting_config
+        self.splitting_config = as_config(SplittingConfig, splitting_config)
         self.has_real_timestamps = has_real_timestamps
 
         # Per-`handle_hierarchy` state: (data being split, its cached user
@@ -89,7 +93,7 @@ class Splitter:
         self._factorized: Optional[Tuple[pd.DataFrame, dict]] = None
         self._split_masks: list = []
 
-        np.random.seed(random_seed)
+        np.random.seed(seed)
 
     def process_splitting(
         self

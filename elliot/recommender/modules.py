@@ -11,7 +11,6 @@ from sklearn.preprocessing import normalize
 from torch import Tensor
 from torch.nn import functional as F
 from torch_geometric import EdgeIndex
-from tqdm import tqdm
 
 from elliot.dataset.modular_loaders.formats import EmbeddingPayload
 from elliot.utils import format_bytes, logging, memory_budget, require_memory
@@ -33,6 +32,9 @@ class LazyRows:
 
     matrix = None
     by_rows = True
+
+    def __init__(self):
+        self.logger = logging.get_logger(self.__class__.__name__)
 
     @property
     def description(self) -> str:
@@ -81,7 +83,7 @@ class LazyRows:
         if not self.by_rows:
             require_memory(self.estimate_bytes(), self.description)
         elif not self.fits_in_memory():
-            logging.get_logger(self.__class__.__name__).info(
+            self.logger.info(
                 f"{self.description} does not fit in memory: computing its rows when requested",
                 extra={
                     "context": {
@@ -119,8 +121,6 @@ class Similarity(LazyRows):
         transpose (bool): Whether the matrix is kept transposed, the neighbors
             of row `i` of `X` in its column `i` (e.g. to multiply profiles by it).
             Its rows cannot be computed on demand. Defaults to False.
-        verbose (bool): Whether `compute_similarity` shows its progress.
-            Defaults to True.
 
     Raises:
         ValueError: If `similarity` is not supported, or `X` and `Y` have a
@@ -145,9 +145,9 @@ class Similarity(LazyRows):
         alpha: float = 1.0,
         beta: float = 1.0,
         l1_normalize: bool = False,
-        transpose: bool = False,
-        verbose: bool = True
+        transpose: bool = False
     ):
+        super().__init__()
         supported = self.SUPPORTED_SIMILARITIES | self.SUPPORTED_DISSIMILARITIES
         if similarity not in supported:
             raise ValueError(f"Similarity '{similarity}' not recognized. Allowed values: {sorted(supported)}.")
@@ -163,7 +163,6 @@ class Similarity(LazyRows):
         self.l1_normalize = l1_normalize
         self.transpose = transpose
         self.by_rows = not transpose
-        self.verbose = verbose
         self.exclude_self = Y is None
         self.shape = (X.shape[0], X.shape[0] if Y is None else Y.shape[0])
         max_neighbors = self.shape[1] - self.exclude_self
@@ -212,7 +211,7 @@ class Similarity(LazyRows):
         Raises:
             MemoryError: If the matrix does not fit in the memory budget.
         """
-        return self.compute_rows(np.arange(self.shape[0]), progress=self.verbose)
+        return self.compute_rows(np.arange(self.shape[0]), progress=True)
 
     def compute_rows(
         self, rows: np.ndarray, dense: bool = False, progress: bool = False
@@ -222,7 +221,8 @@ class Similarity(LazyRows):
         Args:
             rows (np.ndarray): The rows of `X`, in any order and possibly repeated.
             dense (bool): Whether to return a dense array. Defaults to False.
-            progress (bool): Whether to show the progress. Defaults to False.
+            progress (bool): Whether to show the progress (only when verbose,
+                `logging.set_verbose`). Defaults to False.
 
         Returns:
             Union[np.ndarray, sp.csr_matrix]: The `(len(rows), len(Y))` similarity
@@ -237,7 +237,7 @@ class Similarity(LazyRows):
 
         empty = np.zeros((0, self.shape[1]), dtype=np.float32)
         blocks = [empty if dense else sp.csr_matrix(empty)]  # Joined even if `rows` is empty
-        for start in tqdm(range(0, len(unique), size), desc="Computing similarities", disable=not progress):
+        for start in logging.progress(range(0, len(unique), size), desc="Computing similarities", disable=not progress):
             block = self._compute_block(unique[start:start + size])
             if dense and sp.issparse(block):
                 block = block.toarray()
@@ -595,6 +595,7 @@ class ItemFeatures(LazyRows):
     """
 
     def __init__(self, payload: EmbeddingPayload, device: torch.device):
+        super().__init__()
         self._payload = payload
         self._device = device
         self.row_shape = tuple(payload.shape[1:])

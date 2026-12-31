@@ -8,12 +8,12 @@ Module description:
 import numpy as np
 import torch
 from sklearn.utils.extmath import safe_sparse_dot
-from tqdm import tqdm
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.base_recommender import TraditionalRecommender
 from elliot.utils.registry import model_registry
+from elliot.utils import logging
 
 
 @model_registry.register()
@@ -23,13 +23,13 @@ class EASER(TraditionalRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
 
     def estimate_bytes(self):
         # Dense (items x items) float64 matrices: the Gram matrix, its inverse,
@@ -37,7 +37,7 @@ class EASER(TraditionalRecommender):
         return 4 * self._num_items ** 2 * 8
 
     def initialize(self):
-        t = tqdm()
+        t = logging.progress()
         t.set_description("Setting up")
 
         S = safe_sparse_dot(self._train.T, self._train, dense_output=True)

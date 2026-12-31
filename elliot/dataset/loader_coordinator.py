@@ -2,10 +2,9 @@ from typing import Any, Callable, Iterable, List, Optional, Set, Tuple, Union
 import numpy as np
 import pandas as pd
 
-from elliot.namespace import ExperimentConfig, DataConfig
+from elliot.namespace import ExperimentConfig, DataConfig, PreFilteringConfig, as_config
 from elliot.dataset import stable_group_order
 from elliot.dataset.modular_loaders import SideInformation
-from elliot.dataset.splitting import Splitter
 from elliot.dataset.prefiltering import PreFilter
 from elliot.dataset.dataset import DataSet
 from elliot.utils.enums import DataLoadingStrategy, SessionStrategy
@@ -19,17 +18,24 @@ class DataSetLoader:
     validation, and testing.
 
     It supports multiple loading strategies, handles both interactions and sequential data
-    and integrates optional pre-filtering and side information loading.
-    The final output is a list of `DataSet` objects, ready to be consumed by the recommendation pipeline.
+    and integrates optional pre-filtering and side information loading. A single
+    dataset is split apart, by a `Splitter` over `dataframe`: `build(splits)` turns its
+    splits (or the ones read from disk, with `fixed` and `hierarchy`) into `DataSet`
+    objects, ready to be consumed by the recommendation pipeline.
+
+    It receives only what it uses, so it can be built without an experiment;
+    `from_config` builds it from an `ExperimentConfig`.
 
     Args:
-        config (ExperimentConfig): Experiment configuration object.
+        data_config (DataConfig | dict): Dataset loading configuration.
+        prefiltering (List[PreFilteringConfig | dict], optional): Pre-filtering
+            strategies, applied in order to a single, not-yet-split dataset.
 
     Supported Loading Strategies:
 
     - `fixed`: Load train/test/(optional) validation sets from files.
     - `hierarchy`: Load multiple folds from a nested directory structure.
-    - `dataset`: Load a single dataset and later applies pre-filtering and splitting.
+    - `dataset`: Load a single dataset and apply pre-filtering, to be split by a `Splitter`.
 
     To configure the data loading, include the appropriate
     settings in the configuration file using the pattern shown below.
@@ -49,8 +55,8 @@ class DataSetLoader:
             properties: this/is/the/path.conf
           - dataloader: FeatureLoader2
             folder_map_features: this/is/the/path/folder
-        remove_duplicate_interactions: True|False
-      binarize: True|False
+        remove_duplicates: True|False
+        binarize: True|False
     """
 
     data_config: DataConfig
@@ -61,26 +67,57 @@ class DataSetLoader:
     # segmenting non-sequential interactions that carry a real timestamp
     SESSION_GAP_SECONDS = 1800
 
-    def __init__(self, config: ExperimentConfig):
+    def __init__(
+        self,
+        data_config: Union[DataConfig, dict],
+        prefiltering_config: Optional[List[Union[PreFilteringConfig, dict]]] = None
+    ):
         self.logger = logging.get_logger(self.__class__.__name__)
-        self.reader = Reader(self.logger)
+        self.reader = Reader()
 
         # Initializing variables
-        self.config: ExperimentConfig = config
-        self.data_config = config.data_config
+        self.data_config = as_config(DataConfig, data_config)
+        self.prefiltering_config = [as_config(PreFilteringConfig, p) for p in prefiltering_config or []]
 
         self._users: Set[Any] = set()
         self._items: Set[Any] = set()
 
         self.has_real_timestamps: bool = True
 
-        # Default to align side information with the observed training set when present
-        if self.data_config.side_information:
-            self.config.align_side_with_train = True
-
         self._load_main_data()
         self._init_side_information()
         self._preprocess_data()
+
+    @classmethod
+    def from_config(cls, config: ExperimentConfig) -> "DataSetLoader":
+        """Build the loader an experiment configures.
+
+        Args:
+            config (ExperimentConfig): Experiment configuration object.
+
+        Returns:
+            DataSetLoader: The loader, its data loaded and pre-processed.
+        """
+        return cls(
+            data_config=config.data_config,
+            prefiltering_config=config.prefiltering
+        )
+
+    def expect_models(self, model_names: Iterable[str]):
+        """Declare the models that will run on the data, so that the side information
+        each declares (its class's `loaders`) is dropped once the last of them is done
+        (`release_side_information`). Without it, side information is kept until the
+        loader is. A no-op without side information.
+
+        Args:
+            model_names (Iterable[str]): Names of the registered models.
+        """
+        if self.side_information is None:
+            return
+        self.side_information.mapped_uses(
+            name for model_name in model_names
+            for name in model_registry.get_class(model_name).loaders
+        )
 
     def _load_main_data(self):
         """Load user-item interaction data according to the selected strategy, then
@@ -231,7 +268,7 @@ class DataSetLoader:
             data["timestamp"] = data.groupby("userId").cumcount()
             self.has_real_timestamps = False
 
-        if self.config.binarize == True or "rating" not in data.columns:
+        if self.data_config.binarize or "rating" not in data.columns:
             data["rating"] = 1.0
 
         return data
@@ -314,19 +351,12 @@ class DataSetLoader:
                 name=side.dataloader,
                 users=self._users,
                 items=self._items,
-                ns=side,
-                logger=self.logger
+                side_info_config=side
             )
             side_info_objs[side_obj.name] = side_obj
 
         if side_info_objs:
             self.side_information = SideInformation(side_info_objs)
-            # Count, for every loader, the configured models declaring it, so that its
-            # payload is dropped once the last of them is done (`release_side_information`)
-            self.side_information.mapped_uses(
-                name for model_name in self.config.models
-                for name in model_registry.get_class(model_name).loaders
-            )
 
     def release_side_information(self, model_name: str):
         """Report that `model_name` has finished every one of its folds: the side
@@ -343,7 +373,8 @@ class DataSetLoader:
 
     def _preprocess_data(self):
         """Apply user/item filtering based on side information, and basic cleanup.
-        Perform optional pre-filtering, then optional session segmentation.
+        Perform optional pre-filtering, then optional session segmentation; a single
+        dataset then loses the users with a single session, which can never be split.
         """
         self._intersect_users_items()
 
@@ -357,7 +388,7 @@ class DataSetLoader:
 
         # Pre-filtering only applies to a single, not-yet-split dataset
         if self.data_config.strategy == DataLoadingStrategy.DATASET:
-            prefilter = PreFilter(self.dataframe, self.config.prefiltering)
+            prefilter = PreFilter(self.dataframe, self.prefiltering_config)
             self.dataframe = prefilter.filter()
 
         should_segment = (
@@ -371,6 +402,11 @@ class DataSetLoader:
             # each of them on its own, so sessions never need to reconcile ids
             # across files that were split ahead of time on disk
             self._process(self._segment_sessions_by_time_gap)
+
+        # A single dataset is ready to split: without the users a session-aware split
+        # can never divide
+        if self.data_config.strategy == DataLoadingStrategy.DATASET:
+            self._drop_single_session_users()
 
     def _intersect_users_items(self):
         """Narrow the shared users/items universe down to the intersection of the base
@@ -529,7 +565,7 @@ class DataSetLoader:
         return df
 
     def _drop_single_session_users(self):
-        """Drop users left with fewer than two sessions, since a session-aware split
+        """Drop users with fewer than two sessions, since a session-aware split
         can never carve both a train and a test portion out of a single session.
         No-op when the data carries no `sessionId`, i.e. whenever `data_config.session_strategy`
         is FLAT (segmentation was skipped) or, for non-sequential data, when there is no real
@@ -560,38 +596,32 @@ class DataSetLoader:
             keep_row = (users >= 0) & keep_user[np.maximum(users, 0)]
             self.dataframe = df[keep_row].reset_index(drop=True)
 
-    def build(self) -> Tuple[List[List[DataSet]], List[DataSet]]:
-        """Split (if needed) the loaded data and wrap every resulting train/eval pair
-        into a `DataSet`, one per (test fold, validation fold).
+    def build(self, splits: Optional[list] = None) -> Tuple[List[List[DataSet]], List[DataSet]]:
+        """Wrap every train/eval pair of the splits into a `DataSet`, one per (test
+        fold, validation fold), with the side information.
+
+        Args:
+            splits (list, optional): The splits of a single dataset,
+                `Splitter.process_splitting()`: a list of `([(train, val), ...], train,
+                test)`. Defaults to the splits read from disk (`fixed` and `hierarchy`).
 
         Returns:
             Tuple[List[List[DataSet]], List[DataSet]]: `(train_val_data, main_data)`,
                 where `main_data[p1]` is the test-fold `DataSet` and
                 `train_val_data[p1]` lists that test fold's validation-fold `DataSet`s
                 (falling back to `[main_data[p1]]` when there are none).
+
+        Raises:
+            ValueError: If a single dataset (`strategy: dataset`) is given no splits.
         """
-        # FIXED/HIERARCHY strategies are already split; only DATASET needs splitting here
-        if self.data_config.strategy != DataLoadingStrategy.DATASET:
+        if splits is not None:
+            tuple_list = splits
+        elif self.data_config.strategy != DataLoadingStrategy.DATASET:
+            # FIXED/HIERARCHY strategies are already split
             tuple_list = self.dataframe
         else:
-            self._drop_single_session_users()
-            self.logger.info("There will be the splitting")
-            splitter = Splitter(
-                self.dataframe,
-                self.config.splitting,
-                self.config.random_seed,
-                has_real_timestamps=self.has_real_timestamps
-            )
-            tuple_list = splitter.process_splitting()
-
-        # Multiple folds can't be paired for significance testing
-        if len(tuple_list) > 1:
-            self.logger.warning(
-                "You are using a splitting strategy with folds. "
-                "Paired TTest and Wilcoxon Test are not available!"
-            )
-            self.config.evaluation.paired_ttest = {}
-            self.config.evaluation.wilcoxon_test = {}
+            raise ValueError("A single dataset (`strategy: dataset`) is split apart: pass the splits "
+                             "of a `Splitter` over `dataframe` to `build`.")
 
         train_val_data, main_data = [], []
 
@@ -600,7 +630,6 @@ class DataSetLoader:
             self.logger.info(f"Test Fold {p1}")
 
             test_data_object = DataSet(
-                config=self.config,
                 train_data=original_train,
                 eval_data=test,
                 side_info=self.side_information,
@@ -616,7 +645,6 @@ class DataSetLoader:
                 self.logger.info(f"Test Fold {p1} - Validation Fold {p2}")
 
                 val_data_object = DataSet(
-                    config=self.config,
                     train_data=train,
                     eval_data=val,
                     side_info=self.side_information,

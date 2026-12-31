@@ -65,13 +65,13 @@ class CKE(KnowledgeAwareMixin, TorchRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super(CKE, self).__init__(params, seed, interactions, *args, **kwargs)
+        super(CKE, self).__init__(model_config, seed, interactions, *args, **kwargs)
 
         # Embeddings
         self.user_embedding = nn.Embedding(self._num_users, self.factors)

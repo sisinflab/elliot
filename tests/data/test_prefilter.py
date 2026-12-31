@@ -23,7 +23,7 @@ def load_data(config_dict):
         }
     }
     config = build_namespace(config_path=current_path, config_data=config_data)
-    loader = DataSetLoader(config=config)
+    loader = DataSetLoader.from_config(config)
     return loader.dataframe
 
 
@@ -52,6 +52,16 @@ class TestPreFilter:
     def test_user_average(self):
         config = {
             "strategy": "user_average"
+        }
+
+        filtered = load_data(config)
+
+        assert all(filtered["rating"] >= 3)
+
+    def test_user_average_ignores_threshold(self):
+        config = {
+            "strategy": "user_average",
+            "threshold": None
         }
 
         filtered = load_data(config)
@@ -131,7 +141,7 @@ class TestPreFilter:
 class TestPreFilterFailures:
 
     @pytest.mark.parametrize("params", p["invalid_global_threshold"])
-    def test_invalid_or_missing_params_global_threshold(self, params):
+    def test_invalid_params_global_threshold(self, params):
         config = {
             "strategy": "global_threshold",
             "threshold": params["threshold"]
@@ -140,19 +150,11 @@ class TestPreFilterFailures:
         with pytest.raises(ValueError):
             load_data(config)
 
-    def test_user_average_with_extra_param(self):
-        config = {
-            "strategy": "user_average",
-            "threshold": None
-        }
-
-        load_data(config)
-
     @pytest.mark.parametrize("params", p["invalid_user_k_core"])
-    def test_invalid_or_missing_params_user_k_core(self, params):
+    def test_invalid_params_user_k_core(self, params):
         config = {
             "strategy": "user_k_core",
-            **({"core": params["core"]} if params["core"] is not None else {})
+            "core": params["core"]
         }
 
         with pytest.raises(ValueError):
@@ -168,34 +170,30 @@ class TestPreFilterFailures:
             load_data(config)
 
     @pytest.mark.parametrize("params", p["invalid_item_k_core"])
-    def test_invalid_or_missing_params_item_k_core(self, params):
+    def test_invalid_params_item_k_core(self, params):
         config = {
             "strategy": "item_k_core",
-            **({"core": params["core"]} if params["core"] is not None else {})
+            "core": params["core"]
         }
 
         with pytest.raises(ValueError):
             load_data(config)
 
     @pytest.mark.parametrize("params", p["invalid_iterative_k_core"])
-    def test_invalid_or_missing_params_iterative_k_core(self, params):
+    def test_invalid_params_iterative_k_core(self, params):
         config = {
             "strategy": "iterative_k_core",
-            **({"core": params["core"]} if params["core"] is not None else {})
+            "core": params["core"]
         }
 
         with pytest.raises(ValueError):
             load_data(config)
 
-    @pytest.mark.parametrize("params", p["invalid_n_rounds_combinations"])
-    def test_invalid_or_missing_params_rounds_k_core(self, params):
-        if params["core"] == 2 and params["rounds"] == 2:
-            pytest.skip("Test requires at least one invalid parameter to be meaningful.")
-
+    @pytest.mark.parametrize("params", p["invalid_n_rounds_k_core"])
+    def test_invalid_params_n_rounds_k_core(self, params):
         config = {
             "strategy": "n_rounds_k_core",
-            "core": params["core"],
-            "rounds": params["rounds"]
+            **params
         }
 
         with pytest.raises(ValueError):

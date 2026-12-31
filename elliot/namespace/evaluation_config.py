@@ -1,4 +1,4 @@
-from typing import Any, Callable, Dict, List, Optional, Literal
+from typing import Any, Dict, List, Optional, Literal
 from pydantic import Field, model_validator
 
 from elliot.namespace import import_submodules
@@ -81,17 +81,62 @@ class ProtocolConfig(BaseConfig):
     user_filter: UserFilterConfig = Field(default_factory=UserFilterConfig)
 
 
+class MetricConfig(BaseConfig):
+    """A metric of the evaluation: its registered name and its parameters (the other
+    fields), validated against the metric's class. Written as its name alone when it
+    takes none.
+
+    Attributes:
+        metric (str): The registered name of the metric (any case: it is made the
+            registered one).
+    """
+
+    metric: str
+
+    @property
+    def params(self) -> Dict[str, Any]:
+        """The parameters of the metric."""
+        return dict(self.model_extra or {})
+
+    @model_validator(mode="before")
+    @classmethod
+    def from_name(cls, value: Any) -> Any:
+        """A metric given by its name alone."""
+        return {"metric": value} if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def validate_metric(self) -> "MetricConfig":
+        """Make the name the registered one and validate the parameters.
+
+        Returns:
+            MetricConfig: The object itself.
+
+        Raises:
+            ValueError: If the metric is not registered, or its parameters are invalid.
+        """
+        from elliot.evaluation.metrics import canonical_metric_name
+
+        self.metric = canonical_metric_name(self.metric)
+        metric_registry.get_class(self.metric).validate_params(self.params)
+        return self
+
+
 class EvaluationConfig(BaseConfig):
     """Evaluation configuration.
 
     Attributes:
         protocol (ProtocolConfig): Protocol-level configuration.
         cutoffs (List[int]): List of cutoff values used for evaluation metrics. Defaults to [].
-        simple_metrics (List[str]): List of simple evaluation metric names. Defaults to [].
-        complex_metrics (List[Dict[str, dict]]): List of complex evaluation metric configurations. Defaults to [].
+        top_k (int, optional): Length of the recommendation lists collected for every user
+            at least the largest cutoff. Defaults to the largest cutoff.
+        metrics (List[MetricConfig]): The metrics, computed at every cutoff: names, or
+            the name (`metric`) with the parameters of a metric that takes some.
+            Defaults to [] (nDCG).
         relevance_threshold (int): Minimum relevance value to consider an interaction relevant. Defaults to 0.
-        paired_ttest (Dict[str, dict]): Configuration for paired t-test comparisons. Defaults to {}.
-        wilcoxon_test (Dict[str, dict]): Configuration for Wilcoxon signed-rank tests. Defaults to {}.
+        paired_ttest (bool): Whether to compare the models with paired t-tests on the values
+            per user of their metrics (`UserMetric`). Defaults to False.
+        wilcoxon_test (bool): Whether to compare them with Wilcoxon signed-rank tests.
+            Defaults to False.
         accelerate (bool, optional): Whether to use accelerate for mixed precision training. Defaults to None.
         accelerate_verify (bool): Whether to verify the model after training. Defaults to True.
         accelerate_verify_once (bool): Whether to verify the model only once. Defaults to True.
@@ -101,57 +146,37 @@ class EvaluationConfig(BaseConfig):
     
     protocol: ProtocolConfig = Field(default_factory=ProtocolConfig)
     cutoffs: List[int] = []
-    simple_metrics: List[str] = []
-    complex_metrics: List[Dict[str, dict]] = []
+    top_k: Optional[int] = None
+    metrics: List[MetricConfig] = []
     relevance_threshold: int = 0
-    paired_ttest: Dict[str, dict] = {}
-    wilcoxon_test: Dict[str, dict] = {}
+    paired_ttest: bool = False
+    wilcoxon_test: bool = False
     accelerate: Optional[bool] = None
     accelerate_verify: bool = True
     accelerate_verify_once: bool = True
     accelerate_tolerance: float = 1e-6
     accelerate_device: Optional[str] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_old_metric_fields(cls, value: Any) -> Any:
+        """Refuse the metric lists of previous versions, merged into `metrics`."""
+        if isinstance(value, dict):
+            old = [name for name in ("simple_metrics", "complex_metrics") if name in value]
+            if old:
+                raise ValueError(f"`{'`, `'.join(old)}` became a single list, `evaluation.metrics`: "
+                                 f"names, or `- metric: <name>` with its parameters.")
+            import_submodules("elliot.evaluation.metrics")
+        return value
+
     @model_validator(mode="after")
-    def validate_metrics(self) -> "EvaluationConfig":
-        """Validate metrics.
+    def validate_top_k(self) -> "EvaluationConfig":
+        """Check that the recommendation lists reach every cutoff.
 
         Returns:
-            EvaluationConfig: The object itself with validated metrics.
+            EvaluationConfig: The object itself.
         """
-        import_submodules("elliot.evaluation.metrics")
-
-        self.simple_metrics = self._validate_metric_list(self.simple_metrics)
-        self.complex_metrics = self._validate_metric_list(self.complex_metrics, lambda m: m["name"])
-
+        if self.top_k is not None and self.cutoffs and self.top_k < max(self.cutoffs):
+            raise ValueError(f"The recommendation lists (top_k = {self.top_k}) must reach "
+                             f"every cutoff (up to {max(self.cutoffs)}).")
         return self
-
-    def _validate_metric_list(self, metrics: List[Any], name_fn: Optional[Callable] = None) -> List[Any]:
-        """Filter and validate a list of metrics against a registry.
-
-        Args:
-            metrics (List[Any]): List of metric names to verify and filter.
-            name_fn (Callable, optional): Function to transform metric names. Defaults to None.
-
-        Returns:
-            List[Any]: The filtered list of metrics that are registered in the metric registry.
-        """
-        validated_metrics = []
-
-        for metric in metrics:
-            metric_name = metric if name_fn is None else name_fn(metric)
-
-            # If the metric is not registered, skip it...
-            if metric_name not in metric_registry.all():
-                self.logger.warning(
-                    f"The metric {metric_name} is not registered in the metric registry. "
-                    f"Therefore, it will not be loaded and it will not be available for the experiment. "
-                    f"Check the configuration file."
-                )
-                continue
-
-            # ...otherwise, load it
-            validated_metrics.append(metric)
-
-        metrics = validated_metrics
-        return metrics

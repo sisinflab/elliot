@@ -1,6 +1,7 @@
 experiment:
   dataset: movielens_1m
   data_config:
+    binarize: True
     strategy: dataset
     dataset_path: ../data/{0}/dataset.tsv
   prefiltering:
@@ -8,7 +9,6 @@ experiment:
       threshold: 4
     - strategy: iterative_k_core
       core: 10
-  binarize: True
   splitting:
     save_on_disk: True
     save_folder: ../data/movielens_1m/splitting/
@@ -17,24 +17,21 @@ experiment:
       test_ratio: 0.2
       strategy: random_subsampling
       folds: 5
-  top_k: 50
   evaluation:
     cutoffs: [10, 20, 50]
-    simple_metrics: [nDCG, Recall, HR, Precision, MAP, MRR]
-  gpu: 1
+    metrics: [nDCG, Recall, HR, Precision, MAP, MRR]
+  device: cuda:1
   models:
 #    Random:
 #      meta:
 #        save_recs: True
 #    MostPop:
 #      meta:
-#        verbose: True
 #        save_recs: True
 #    MF2020: # from original paper
 #      meta:
 #        hyper_max_evals: 20
 #        hyper_opt_alg: tpe
-#        verbose: True
 #        save_recs: True
 #      epochs: 50 # 256 original paper but 50 comes from NeuMF paper
 #      factors: [8, 16, 32, 64, 128, 256]
@@ -43,7 +40,6 @@ experiment:
 #      neg_samples: [4,6,8]
 #    EASER: # from TOIS
 #      meta:
-#        verbose: True
 #        save_recs: True
 #        hyper_max_evals: 20
 #        hyper_opt_alg: tpe
@@ -52,7 +48,6 @@ experiment:
 #      meta:
 #        hyper_max_evals: 20
 #        hyper_opt_alg: tpe
-#        verbose: True
 #        save_recs: True
 #      neighborhood: [uniform, 5, 1000]
 #      alpha: [uniform, 0, 2]
@@ -62,7 +57,6 @@ experiment:
 #      meta:
 #        hyper_max_evals: 20
 #        hyper_opt_alg: tpe
-#        verbose: True
 #        save_recs: True
 #        validation_rate: 20
 #      epochs: [uniform, 1, 500]
@@ -75,7 +69,6 @@ experiment:
       meta:
         hyper_max_evals: 50
         hyper_opt_alg: tpe
-        verbose: True
         save_recs: True
         validation_rate: 1
       mf_factors:  [8, 16, 32, 64, 128, 256]
@@ -89,7 +82,6 @@ experiment:
 #    ItemKNN: #from TOIS
 #      meta:
 #        save_recs: True
-#        verbose: True
 #        hyper_max_evals: 20
 #        hyper_opt_alg: tpe
 #      neighbors: [uniform, 5, 1000]
@@ -99,7 +91,6 @@ experiment:
 #        hyper_max_evals: 20
 #        hyper_opt_alg: tpe
 #        save_recs: True
-#        verbose: True
 #      neighbors: [ uniform, 5, 1000 ]
 #      similarity: [cosine, jaccard, dice, mahalanobis, euclidean]
 #    MultiVAE: # from original paper
@@ -107,7 +98,6 @@ experiment:
 #        hyper_max_evals: 50
 #        hyper_opt_alg: tpe
 #        save_recs: True
-#        verbose: True
 #      lr: [loguniform, -11.512925464970229, 0] # exploration taken from TOIS
 #      epochs: 200
 #      batch_size: [64, 128, 256 ]
@@ -119,7 +109,6 @@ experiment:
 #      meta:
 #        hyper_max_evals: 20
 #        hyper_opt_alg: tpe
-#        verbose: True
 #        save_recs: True
 #      lr: [0.001, 0.003, 0.01]
 #      batch_size: [ 128, 256, 512 ]
@@ -133,7 +122,6 @@ experiment:
 #      meta:
 #        hyper_max_evals: 20
 #        hyper_opt_alg: tpe
-#        verbose: True
 #        save_recs: True
 #      l1_ratio: [loguniform, -11.512925464970229, 0]
 #      alpha: [uniform, 10e-3, 1]

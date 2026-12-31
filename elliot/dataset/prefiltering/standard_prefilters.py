@@ -4,7 +4,7 @@ import pandas as pd
 
 from elliot.namespace import PreFilteringConfig
 from elliot.utils.enums import PreFilteringStrategy
-from elliot.utils import logging as elog
+from elliot.utils import logging
 
 
 class PreFilter:
@@ -49,7 +49,7 @@ class PreFilter:
     prefiltering_config: List[PreFilteringConfig]
 
     def __init__(self, data: pd.DataFrame, prefiltering_config: List[PreFilteringConfig]):
-        self.logger = elog.get_logger(self.__class__.__name__)
+        self.logger = logging.get_logger(self.__class__.__name__)
 
         # Initializing variables
         self.data = data

@@ -1,10 +1,11 @@
-from typing import Any, List, Optional, TypeAlias, TypeVar, Union
+import functools
+from typing import Any, List, Optional, Type, TypeAlias, TypeVar, Union
 from ast import literal_eval
-from pydantic import Field, model_validator, field_validator
+from pydantic import Field, create_model, model_validator, field_validator
 from pydantic_core.core_schema import ValidationInfo
 
-from elliot.namespace.common import BaseConfig, check_type
-from elliot.namespace.read_config import InteractionsReaderConfig, ModelReaderConfig
+from elliot.namespace.common import BaseConfig, build_fields_from_annotations, check_type, requires_hyperopt
+from elliot.namespace.read_config import ModelReaderConfig
 from elliot.namespace.write_config import TabularWriterConfig, ModelWriterConfig
 from elliot.utils.enums import SearchSpace, OptimizationAlgorithm, SessionStrategy
 
@@ -16,7 +17,8 @@ class MetaConfig(BaseConfig):
     """Meta configuration.
 
     Attributes:
-        restore (bool): Whether to restore a previous training state. Defaults to False.
+        restore (bool): Whether to build the model with the weights it was saved with
+            (`save_weights`) in the weights folder, in place of its training. Defaults to False.
         save_weights (bool): Whether to save model weights after training. Defaults to False.
         save_pretrained (bool): Whether to save the weights of a model with a pretraining
             (e.g. AMF, IRGAN) once pretrained, before its training. Defaults to False.
@@ -24,7 +26,6 @@ class MetaConfig(BaseConfig):
             (`save_pretrained`) to start its training from, its pretraining skipped.
             Defaults to None.
         save_recs (bool): Whether to save generated recommendations. Defaults to False.
-        verbose (bool): Enable verbose logging. Defaults to True.
         validation_metric (str): Metric used for validation (automatically set if not provided).
             Defaults to None.
         validation_rate (int): Frequency (in epochs) of validation runs. Defaults to 1, min is 1.
@@ -35,7 +36,6 @@ class MetaConfig(BaseConfig):
         session_strategy (SessionStrategy): Strategy for session training and evaluation. Defaults to "flat".
         model_reader (ModelReaderConfig): Model reading configuration.
         model_writer (ModelWriterConfig): Model writing configuration.
-        rec_reader (InteractionsReaderConfig): Recommendation reading configuration.
         rec_writer (TabularWriterConfig): Recommendation writing configuration.
     """
 
@@ -44,7 +44,6 @@ class MetaConfig(BaseConfig):
     save_pretrained: bool = False
     load_pretrained: Optional[str] = None
     save_recs: bool = False
-    verbose: bool = True
     validation_metric: str = ""
     validation_rate: int = Field(default=1, ge=1)
     optimization_target: Optional[str] = None
@@ -54,7 +53,6 @@ class MetaConfig(BaseConfig):
     session_strategy: SessionStrategy = SessionStrategy.FLAT
     model_reader: ModelReaderConfig = Field(default_factory=ModelReaderConfig, exclude=True)
     model_writer: ModelWriterConfig = Field(default_factory=ModelWriterConfig, exclude=True)
-    rec_reader: InteractionsReaderConfig = Field(default_factory=InteractionsReaderConfig, exclude=True)
     rec_writer: TabularWriterConfig = Field(default_factory=TabularWriterConfig, exclude=True)
 
     @model_validator(mode="after")
@@ -95,7 +93,6 @@ class EarlyStoppingConfig(BaseConfig):
         min_delta (int, optional): Minimum absolute change to qualify as an improvement. Defaults to None.
         rel_delta (int, optional): Minimum relative change to qualify as an improvement. Defaults to None.
         baseline (int, optional): Baseline value for the monitored quantity. Defaults to None.
-        verbose (bool): Enable verbose logging. Defaults to True.
     """
 
     monitor: str = ""
@@ -104,7 +101,6 @@ class EarlyStoppingConfig(BaseConfig):
     min_delta: Optional[float] = Field(default=None, ge=0)
     rel_delta: Optional[float] = Field(default=None, ge=0)
     baseline: Optional[float] = Field(default=None, ge=0)
-    verbose: bool = True
 
     @field_validator("mode", mode="before")
     @classmethod
@@ -176,6 +172,20 @@ class RecommenderConfig(BaseConfig):
 
         return value
 
+    @model_validator(mode="after")
+    def validate_restore(self) -> "RecommenderConfig":
+        """Check that a model to restore (`meta.restore`) has fixed hyperparameters:
+        its weights are those saved for a single configuration, not a search.
+
+        Returns:
+            RecommenderConfig: The object itself.
+        """
+
+        if self.meta.restore and requires_hyperopt(self):
+            raise ValueError("`restore` loads the weights of a single configuration: "
+                             "fix the hyperparameters searched (the lists).")
+        return self
+
     def prepare_fields_for_search(self):
         """Prepare configuration fields for hyperparameter search.
 
@@ -193,3 +203,20 @@ class RecommenderConfig(BaseConfig):
                     value = [SearchSpace.CHOICE.value] + value
 
             setattr(self, name, value)
+
+
+@functools.cache
+def recommender_config_class(model_class: type) -> Type[RecommenderConfig]:
+    """The configuration class of a recommender: `RecommenderConfig` with a field for
+    each hyperparameter the class declares (its annotations), which may also be a
+    search space (a list), built once per class. A model is configured with it from a
+    configuration file (`parse_models`) as when built by hand.
+
+    Args:
+        model_class (type): The recommender class.
+
+    Returns:
+        Type[RecommenderConfig]: The configuration class.
+    """
+    fields = build_fields_from_annotations(model_class, field_type_alias=MODEL_FIELD)
+    return create_model(f"{model_class.__name__}Config", __base__=RecommenderConfig, **fields)

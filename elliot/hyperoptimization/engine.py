@@ -22,7 +22,7 @@ from elliot.namespace import RecommenderConfig
 from elliot.utils.enums import OptimizationAlgorithm, SearchSpace
 
 if TYPE_CHECKING:
-    from elliot.recommender import AbstractRecommender
+    from elliot.hyperoptimization import Trainer
 
 patch_hyperopt()
 
@@ -30,7 +30,7 @@ patch_hyperopt()
 @dataclass(frozen=True)
 class TuningResult:
     trials: Trials
-    best_model: Optional[AbstractRecommender]
+    best_trainer: Optional[Trainer]
     best_params: Dict[str, Any]
     best_loss: float
     best_trial: Optional[dict]
@@ -61,13 +61,13 @@ class HyperOptEngine:
         else:
             trials = self._search(_safe_objective, space, max_evals, algo)
 
-        # Models are kept only for the best trial, so pop them before copying it
-        models = {trial["tid"]: trial["result"].pop("best_model", None) for trial in trials.trials}
+        # Trainers (their trained models) are kept only for the best trial, so pop them before copying it
+        trainers = {trial["tid"]: trial["result"].pop("trainer", None) for trial in trials.trials}
         best_trial = self._select_best_trial(trials)
         if best_trial is None:
             return TuningResult(
                 trials=trials,
-                best_model=None,
+                best_trainer=None,
                 best_params={},
                 best_loss=np.inf,
                 best_trial=None,
@@ -77,7 +77,7 @@ class HyperOptEngine:
         best_raw = {k: v[0] for k, v in best_trial["misc"]["vals"].items() if v}
         return TuningResult(
             trials=trials,
-            best_model=models[best_trial["tid"]],
+            best_trainer=trainers[best_trial["tid"]],
             best_params=to_native(space_eval(space, best_raw)),
             best_loss=best_trial["result"]["loss"],
             best_trial=best_trial,

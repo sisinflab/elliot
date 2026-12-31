@@ -355,7 +355,7 @@ class TestFoldSideInfo:
     @staticmethod
     def _side_info(items, cls=_FakeItemLoader, name="FakeItemLoader"):
         ns = SideInformationConfig(dataloader="", reader=GeneralReaderConfig(sep="\t", header=False))
-        return SideInformation({name: cls(users={100}, items=items, ns=ns, logger=None)})
+        return SideInformation({name: cls(users={100}, items=items, side_info_config=ns)})
 
     @staticmethod
     def _fold(items_public_order, side_info, user=100):

@@ -2,12 +2,12 @@ from typing import Any, Dict, List, Optional, Tuple
 import bisect
 import random
 import numpy as np
-from tqdm import tqdm
 
 from elliot.namespace import NegativeSamplingConfig
 from elliot.utils.enums import NegativeSamplingStrategy
 from elliot.utils.read import Reader
 from elliot.utils.write import Writer
+from elliot.utils import logging
 
 
 def _zero_intervals(n_cols: int, nnz_sorted: List[int]) -> List[Tuple[int, int]]:
@@ -58,7 +58,7 @@ class NegativeSampler:
         evaluation_set (str): Name of this fold's eval split ("test" or "validation").
             Defaults to "test".
         fold_index (Tuple[int, Optional[int]]): Tuple containing the complete fold index.
-        random_seed (int): Random seed for reproducibility. Defaults to 42.
+        seed (int): Random seed for reproducibility. Defaults to 42.
 
     The sampled negatives only decide the candidates each eval row is ranked
     against; the row's target item(s) are decided by `evaluation.protocol.target`.
@@ -89,7 +89,7 @@ class NegativeSampler:
         eval_pos_items: List[List[int]],
         evaluation_set: str = "test",
         fold_index: Tuple[int, Optional[int]] = (0, None),
-        random_seed: int = 42
+        seed: int = 42
     ):
         self.reader = Reader()
         self.writer = Writer()
@@ -108,8 +108,8 @@ class NegativeSampler:
 
         self.merged_pos_items = self._merge_positives(train_pos_items, eval_pos_items)
 
-        np.random.seed(random_seed)
-        random.seed(random_seed)
+        np.random.seed(seed)
+        random.seed(seed)
 
     @staticmethod
     def _merge_positives(
@@ -155,7 +155,7 @@ class NegativeSampler:
         data = self.merged_pos_items
         rows, neg = [], []
 
-        iter_data = tqdm(
+        iter_data = logging.progress(
             data,
             total=len(data),
             desc=f"Sampling negatives for {self._evaluation_set}",
@@ -262,7 +262,7 @@ class NegativeSampler:
 
         neg = [[]] * self._num_users
 
-        iter_data = tqdm(
+        iter_data = logging.progress(
             neg_dict.items(),
             desc=f"Loading negatives for {self._evaluation_set}",
             leave=False

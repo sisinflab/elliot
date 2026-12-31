@@ -26,8 +26,7 @@ def get_model_config(model_dict, model_name="ItemKNN"):
                 "strategy": "dataset",
                 "dataset_path": hyperopt_dataset_path()
             },
-            "evaluation": {"simple_metrics": ["nDCG"]},
-            "top_k": 10,
+            "evaluation": {"metrics": ["nDCG"]},
             "models": {model_name: model_dict}
         }
     }
@@ -55,7 +54,7 @@ class _FakeCoordinator:
         return {
             "loss": -float(np.sum(params[self.key])),
             "status": STATUS_OK,
-            "best_model": dict(params)
+            "trainer": dict(params)
         }
 
 
@@ -137,8 +136,8 @@ class TestHyperOptEngine:
 
         assert tuning.best_params["neighborhood"] == 20
         assert tuning.best_loss == -20
-        assert tuning.best_model == tuning.best_params
-        assert all("best_model" not in result for result in tuning.trials.results)
+        assert tuning.best_trainer == tuning.best_params
+        assert all("trainer" not in result for result in tuning.trials.results)
 
     @pytest.mark.parametrize("mlp_hidden_size", [
         ["(16, 8)", "(32, 16)"],
@@ -172,7 +171,7 @@ class TestHyperOptEngine:
         assert tuning.best_params["neighborhood"] == -tuning.best_loss
         assert 10 <= tuning.best_params["neighborhood"] <= 50
         assert tuning.best_params["similarity"] in ["cosine", "jaccard"]
-        assert tuning.best_model["neighborhood"] == tuning.best_params["neighborhood"]
+        assert tuning.best_trainer["neighborhood"] == tuning.best_params["neighborhood"]
 
     @pytest.mark.parametrize("hyper_opt_alg", search_algorithms)
     def test_sampled_values_are_native(self, hyper_opt_alg):
@@ -282,7 +281,7 @@ class TestHyperOptEngineFailures:
         # Every failure is recorded, and no trial is elected as the best one
         assert all(result["status"] == STATUS_FAIL for result in tuning.trials.results)
         assert tuning.best_trial is None
-        assert tuning.best_model is None
+        assert tuning.best_trainer is None
         assert tuning.best_params == {}
         assert tuning.best_loss == np.inf
 

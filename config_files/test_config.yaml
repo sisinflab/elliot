@@ -11,10 +11,9 @@ experiment:
     validation_splitting:
       strategy: random_subsampling
       test_ratio: 0.2
-  top_k: 10
   evaluation:
     cutoffs: [10]
-    simple_metrics: [nDCG, Recall, Precision]
+    metrics: [nDCG, Recall, Precision]
     relevance_threshold: 3
   models:
     BPRMF:

@@ -3,14 +3,14 @@ from typing import Any, Dict, List, Optional, Tuple
 import torch
 import numpy as np
 from torch.utils.data import DataLoader
-from tqdm import tqdm
 
 from elliot.evaluation.protocol.protocol import EvalProtocol
+from elliot.utils import logging
 
 
 @dataclass
 class CollectedRecs:
-    """Everything `Evaluator.eval()` needs about the eval rows, keyed by public row id.
+    """Everything `Evaluator.compute()` needs about the eval rows, keyed by public row id.
 
     Attributes:
         recs (Dict[Any, List[Tuple[Any, float]]]): Top-k (item, score) list per row.
@@ -51,7 +51,7 @@ def collect(
     eval_rows = dataloader.dataset.rows
     mask_seen = protocol.mask_seen
 
-    iter_data = tqdm(
+    iter_data = logging.progress(
         dataloader,
         desc="Collecting",
         total=len(dataloader),

@@ -9,43 +9,18 @@ metric = "nDCG"
 cutoff = 10
 
 
-def stop_no_improvement(config_dict):
-    losses = [0.05, 0.06, 0.07, 0.08]
-    results = [
-        {cutoff: {"val_results": {metric: 0.08}}},
-        {cutoff: {"val_results": {metric: 0.07}}},
-        {cutoff: {"val_results": {metric: 0.06}}},
-        {cutoff: {"val_results": {metric: 0.05}}}
-    ]
-    config = EarlyStoppingConfig(**config_dict)
-    early_stopping = EarlyStopping(config)
-    return early_stopping.stop(losses, results)
+# Losses and validation results of four epochs
+trends = {
+    "no_improvement": ([0.05, 0.06, 0.07, 0.08], [0.08, 0.07, 0.06, 0.05]),
+    "flat": ([0.05, 0.05, 0.05, 0.05], [0.03, 0.03, 0.03, 0.03]),
+    "improving": ([0.09, 0.07, 0.05, 0.03], [0.05, 0.07, 0.09, 0.11])
+}
 
 
-def stop_true(config_dict):
-    losses = [0.05, 0.05, 0.05, 0.05]
-    results = [
-        {cutoff: {"val_results": {metric: 0.03}}},
-        {cutoff: {"val_results": {metric: 0.03}}},
-        {cutoff: {"val_results": {metric: 0.03}}},
-        {cutoff: {"val_results": {metric: 0.03}}}
-    ]
-    config = EarlyStoppingConfig(**config_dict)
-    early_stopping = EarlyStopping(config)
-    return early_stopping.stop(losses, results)
-
-
-def stop_false(config_dict):
-    losses = [0.09, 0.07, 0.05, 0.03]
-    results = [
-        {cutoff: {"val_results": {metric: 0.05}}},
-        {cutoff: {"val_results": {metric: 0.07}}},
-        {cutoff: {"val_results": {metric: 0.09}}},
-        {cutoff: {"val_results": {metric: 0.11}}}
-    ]
-    config = EarlyStoppingConfig(**config_dict)
-    early_stopping = EarlyStopping(config)
-    return early_stopping.stop(losses, results)
+def early_stop(config_dict, trend):
+    losses, values = trends[trend]
+    results = [{cutoff: {"val_results": {metric: value}}} for value in values]
+    return EarlyStopping(EarlyStoppingConfig(**config_dict)).stop(losses, results)
 
 
 class TestEarlyStopping:
@@ -57,8 +32,8 @@ class TestEarlyStopping:
             "patience": 3
         }
 
-        stop, _ = stop_no_improvement(config)
-        assert stop == True
+        stop, _ = early_stop(config, "no_improvement")
+        assert stop
 
     @pytest.mark.parametrize("monitor", ["loss", f"{metric}@{cutoff}"])
     def test_min_delta(self, monitor):
@@ -68,10 +43,10 @@ class TestEarlyStopping:
             "min_delta": 0.01,
         }
 
-        stop, _ = stop_true(config)
-        assert stop == True
-        stop, _ = stop_false(config)
-        assert stop == False
+        stop, _ = early_stop(config, "flat")
+        assert stop
+        stop, _ = early_stop(config, "improving")
+        assert not stop
 
     @pytest.mark.parametrize("monitor", ["loss", f"{metric}@{cutoff}"])
     def test_rel_delta(self, monitor):
@@ -81,10 +56,10 @@ class TestEarlyStopping:
             "rel_delta": 0.05,
         }
 
-        stop, _ = stop_true(config)
-        assert stop == True
-        stop, _ = stop_false(config)
-        assert stop == False
+        stop, _ = early_stop(config, "flat")
+        assert stop
+        stop, _ = early_stop(config, "improving")
+        assert not stop
 
     @pytest.mark.parametrize("monitor", ["loss", f"{metric}@{cutoff}"])
     def test_baseline(self, monitor):
@@ -94,10 +69,10 @@ class TestEarlyStopping:
             "baseline": 0.04,
         }
 
-        stop, _ = stop_true(config)
-        assert stop == True
-        stop, _ = stop_false(config)
-        assert stop == False
+        stop, _ = early_stop(config, "flat")
+        assert stop
+        stop, _ = early_stop(config, "improving")
+        assert not stop
 
     @pytest.mark.parametrize("params", [
         {"monitor": "loss", "baseline": 0.06},
@@ -112,8 +87,8 @@ class TestEarlyStopping:
             "baseline": params["baseline"]
         }
 
-        stop, reasons = stop_true(config)
-        assert stop == True
+        stop, reasons = early_stop(config, "flat")
+        assert stop
         for r in reasons:
             assert "baseline" not in r
 
@@ -125,8 +100,8 @@ class TestEarlyStopping:
             "min_delta": 0.01
         }
 
-        stop, _ = stop_true(config)
-        assert stop == False
+        stop, _ = early_stop(config, "flat")
+        assert not stop
 
     @pytest.mark.parametrize("monitor, mode", [
         ("loss", "min"), (f"{metric}@{cutoff}", "max"), ("RMSE@10", "min"), ("mae@10", "min")
@@ -139,24 +114,13 @@ class TestEarlyStopping:
     def test_initialization_with_none_config(self):
         early_stopping = EarlyStopping(None)
 
-        assert early_stopping.active == False
+        assert not early_stopping.active
 
 
 class TestEarlyStoppingFailures:
 
     @pytest.mark.parametrize("params", p["invalid"])
     def test_invalid_params(self, params):
-        if (
-            params["monitor"] == "loss" and
-            params["patience"] == 3 and
-            params["mode"] == "min" and
-            params["min_delta"] == 0.01 and
-            params["rel_delta"] == 0.05 and
-            params["baseline"] == 0.04 and
-            params["verbose"] == True
-        ):
-            pytest.skip("Test requires at least one invalid parameter to be meaningful.")
-
         with pytest.raises(ValueError):
             EarlyStoppingConfig(**params)
 

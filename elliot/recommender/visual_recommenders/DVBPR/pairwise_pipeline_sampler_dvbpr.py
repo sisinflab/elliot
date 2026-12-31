@@ -10,7 +10,7 @@ from PIL import Image
 
 import numpy as np
 import random
-from elliot.utils import logging as elog
+from elliot.utils import logging
 
 
 class Sampler:
@@ -29,7 +29,7 @@ class Sampler:
         self._images_path = images_path
         self._output_image_size = output_image_size
         self._epochs = epochs
-        self.logger = elog.get_logger(self.__class__.__name__)
+        self.logger = logging.get_logger(self.__class__.__name__)
 
     def read_features_triple(self, user, pos, neg):
         # load positive and negative item images

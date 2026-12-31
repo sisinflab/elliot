@@ -5,7 +5,6 @@ Module description:
 from typing import Any, Callable, Dict, Literal, List, Optional, Tuple, Union, cast
 from ast import literal_eval
 from collections import Counter
-from logging import LoggerAdapter
 import fnmatch
 import csv
 import json
@@ -14,7 +13,7 @@ import pandas as pd
 import numpy as np
 
 from elliot.utils.folder import list_dir, is_dir, is_file, file_ext, file_name
-from elliot.utils.logging import get_logger
+from elliot.utils import logging
 
 
 class Reader:
@@ -24,8 +23,8 @@ class Reader:
         logger (LoggerAdapter): A logging instance.
     """
 
-    def __init__(self, logger: LoggerAdapter = get_logger("__main__")):
-        self.logger = logger
+    def __init__(self):
+        self.logger = logging.get_logger(self.__class__.__name__)
 
     def read_tabular(
         self,

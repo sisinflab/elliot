@@ -81,13 +81,13 @@ class AMF(PretrainMixin, TorchRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
 
         # Perturbations of the embeddings, in training and while evaluating
         self._perturbation = AdversarialPerturbation(self.eps, self.eps_iter, self.nb_iter)

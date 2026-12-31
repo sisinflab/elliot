@@ -1,6 +1,9 @@
 import pytest
 
-from elliot.namespace import build_namespace
+from elliot.namespace import (
+    build_namespace, as_config, recommender_config_class, requires_hyperopt, EvaluationConfig
+)
+from elliot.recommender import BPRMF
 from elliot.utils.enums import (
     SearchSpace, DataLoadingStrategy, SplittingStrategy, NegativeSamplingStrategy, EvalTarget
 )
@@ -28,9 +31,8 @@ def _sample_config(config_dict={}, load_as_session_only=False):
                     **({"test_ratio": 0.2} if not load_as_session_only else {"leave_n_out": 1})
                 }
             },
-            "backend": "pytorch",
             "evaluation": {
-                "simple_metrics": ["nDCG", "HR"],
+                "metrics": ["nDCG", "HR"],
                 "protocol": {
                     "negative_sampling": {
                         "strategy": "random",
@@ -38,7 +40,6 @@ def _sample_config(config_dict={}, load_as_session_only=False):
                     }
                 }
             },
-            "top_k": 10,
             "models": {
                 "ItemKNN": {
                     "meta": {"validation_metric": "HR"},
@@ -87,9 +88,9 @@ class TestNamespace:
         assert config.data_config.remove_duplicates is False
         assert config.splitting.save_folder == path_joiner(expected_data_path, "splitting")
         assert config.evaluation.protocol.negative_sampling.save_folder == expected_data_path
-        assert config.path_output_rec_result.endswith(path_joiner("results", "demo", "recs"))
-        assert config.path_output_rec_weight.endswith(path_joiner("results", "demo", "weights"))
-        assert config.path_output_rec_performance.endswith(path_joiner("results", "demo", "performance"))
+        assert config.output.recs.endswith(path_joiner("results", "demo", "recs"))
+        assert config.output.weights.endswith(path_joiner("results", "demo", "weights"))
+        assert config.output.performance.endswith(path_joiner("results", "demo", "performance"))
 
         assert config.data_config.strategy == DataLoadingStrategy.DATASET
         assert side_info_config.dataloader == "ItemAttributes"
@@ -97,9 +98,10 @@ class TestNamespace:
         assert config.splitting.test_splitting.test_ratio == 0.2
         assert config.evaluation.protocol.negative_sampling.strategy == NegativeSamplingStrategy.RANDOM
         assert config.evaluation.protocol.negative_sampling.num_negatives == 20
-        assert config.backend == ["pytorch"]
-        assert config.top_k == 10
-        assert config.evaluation.simple_metrics == ["nDCG", "HR"]
+        # Lists as long as the largest cutoff
+        assert config.evaluation.top_k is None
+        assert config.evaluation.cutoffs == [10]
+        assert [metric.metric for metric in config.evaluation.metrics] == ["nDCG", "HR"]
 
     def test_parse_models(self):
         config = build_namespace(config_path=config_path, config_data=_sample_config())
@@ -182,7 +184,7 @@ class TestNamespace:
     def test_mixed_session_strategies(self, target):
         config_data = _sample_config({
             "evaluation": {
-                "simple_metrics": ["nDCG", "HR"],
+                "metrics": ["nDCG", "HR"],
                 "protocol": {"target": target}
             },
             "models": {**_flat_model, **_session_model}
@@ -202,7 +204,7 @@ class TestNamespace:
 
         config_data = _sample_config({
             "evaluation": {
-                "simple_metrics": ["nDCG", "HR"],
+                "metrics": ["nDCG", "HR"],
                 "protocol": {
                     "user_filter": {"path": "users.tsv", "id_space": "private"}
                 }
@@ -229,6 +231,89 @@ class TestNamespace:
         config = build_namespace(config_path=config_path, config_data=config_data)
 
         assert config.data_config.reader.column_dtypes() == expected
+
+    def test_external_recs(self):
+        config_data = _sample_config({
+            "evaluation": {"metrics": ["nDCG", "HR"]},
+            "external_recs": [
+                {"path": "../results/{0}/recs/model.tsv", "name": "model"},
+                {"folder": "../results/{0}/recs", "id_space": "private", "reader": {"sep": ","}}
+            ]
+        })
+
+        config = build_namespace(config_path=config_path, config_data=config_data)
+
+        file_entry, folder_entry = config.external_recs
+        # Resolved like every other path, relative to the config file
+        expected_folder = path_absolute(path_joiner(parent_dir(config_path), "..", "results", "demo", "recs"))
+        assert file_entry.path == path_joiner(expected_folder, "model.tsv")
+        assert file_entry.name == "model"
+        assert file_entry.id_space == "public"
+        assert folder_entry.folder == expected_folder
+        assert folder_entry.id_space == "private"
+        assert folder_entry.reader.sep == ","
+
+    def test_as_config(self):
+        config = EvaluationConfig(cutoffs=[5])
+
+        # An instance as it is, a dict validated into one
+        assert as_config(EvaluationConfig, config) is config
+        assert as_config(EvaluationConfig, {"cutoffs": [5]}).cutoffs == [5]
+
+    def test_recommender_config_class(self):
+        config_class = recommender_config_class(BPRMF)
+
+        # A class per model, its fields the hyperparameters with their defaults
+        assert recommender_config_class(BPRMF) is config_class
+        fixed = config_class(factors=8)
+        assert fixed.factors == 8
+        assert fixed.lr == BPRMF.lr
+
+    @pytest.mark.parametrize("model,expected", [
+        ({"neighborhood": [50, 100]}, True),
+        ({"neighborhood": ["quniform", 50, 100, 10]}, True),
+        ({"neighborhood": 50}, False),
+        # Unknown fields are not hyperparameters of the model
+        ({"neighborhood": 50, "neighbors": [50, 100]}, False)
+    ])
+    def test_requires_hyperopt(self, model, expected):
+        config = build_namespace(config_path=config_path, config_data=_sample_config({"models": {"ItemKNN": model}}))
+
+        # Lists and distributions are search spaces
+        assert requires_hyperopt(config.models["ItemKNN"]) == expected
+
+    @pytest.mark.parametrize("device,expected", [(None, None), ("CUDA:1", "cuda:1"), ("mps", "mps")])
+    def test_device(self, device, expected):
+        config = build_namespace(config_path=config_path, config_data=_sample_config({"device": device}))
+
+        # Lowercase, and never resolved as a path
+        assert config.device == expected
+
+    def test_top_k(self):
+        config_data = _sample_config({"evaluation": {"metrics": ["nDCG", "HR"], "cutoffs": [5], "top_k": 20}})
+
+        config = build_namespace(config_path=config_path, config_data=config_data)
+
+        # Longer lists than the cutoffs need (e.g. to write them)
+        assert (config.evaluation.cutoffs, config.evaluation.top_k) == ([5], 20)
+
+    def test_output(self):
+        config_data = _sample_config({"output": {"weights": "../weights/{0}"}})
+
+        config = build_namespace(config_path=config_path, config_data=config_data)
+
+        # Resolved like every other path; the folders not given keep their defaults
+        assert config.output.weights == path_absolute(path_joiner(parent_dir(config_path), "..", "weights", "demo"))
+        assert config.output.recs.endswith(path_joiner("results", "demo", "recs"))
+
+    def test_restore_with_fixed_hyperparameters(self):
+        config_data = _sample_config({
+            "models": {"ItemKNN": {"meta": {"restore": True}, "neighborhood": 50}}
+        })
+
+        config = build_namespace(config_path=config_path, config_data=config_data)
+
+        assert config.models["ItemKNN"].meta.restore
 
 
 class TestNamespaceFailures:
@@ -291,6 +376,53 @@ class TestNamespaceFailures:
         })
 
         with pytest.raises(ValueError):
+            build_namespace(config_path=config_path, config_data=config_data)
+
+    def test_as_config_of_other_value(self):
+        with pytest.raises(TypeError):
+            as_config(EvaluationConfig, [5])
+
+    def test_recommender_config_of_invalid_value(self):
+        with pytest.raises(ValueError):
+            recommender_config_class(BPRMF)(factors="many")
+
+    @pytest.mark.parametrize("params", p["invalid_external_recs"])
+    def test_invalid_external_recs(self, params):
+        config_data = _sample_config({
+            "external_recs": [params["external_recs"]]
+        })
+
+        with pytest.raises(ValueError):
+            build_namespace(config_path=config_path, config_data=config_data)
+
+    @pytest.mark.parametrize("params", p["invalid_top_k"])
+    def test_invalid_top_k(self, params):
+        config_data = _sample_config({"evaluation": {"metrics": ["nDCG", "HR"], **params["evaluation"]}})
+
+        with pytest.raises(ValueError, match="top_k"):
+            build_namespace(config_path=config_path, config_data=config_data)
+
+    @pytest.mark.parametrize("params", p["invalid_device"])
+    def test_invalid_device(self, params):
+        config_data = _sample_config({"device": params["device"]})
+
+        with pytest.raises(ValueError, match="device"):
+            build_namespace(config_path=config_path, config_data=config_data)
+
+    @pytest.mark.parametrize("params", p["invalid_logging"])
+    def test_invalid_logging(self, params):
+        config_data = _sample_config({"logging": params["logging"]})
+
+        with pytest.raises(ValueError):
+            build_namespace(config_path=config_path, config_data=config_data)
+
+    @pytest.mark.parametrize("params", p["restore_with_search_space"])
+    def test_restore_with_search_space(self, params):
+        config_data = _sample_config({
+            "models": {"ItemKNN": {"meta": {"restore": True}, **params["model"]}}
+        })
+
+        with pytest.raises(ValueError, match="restore"):
             build_namespace(config_path=config_path, config_data=config_data)
 
 

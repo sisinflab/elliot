@@ -1,15 +1,32 @@
 elliot.evaluation.metrics.rating package
 ========================================
 
-Subpackages
------------
+Submodules
+----------
 
-.. toctree::
-   :maxdepth: 4
+elliot.evaluation.metrics.rating.mae module
+-------------------------------------------
 
-   elliot.evaluation.metrics.rating.mae
-   elliot.evaluation.metrics.rating.mse
-   elliot.evaluation.metrics.rating.rmse
+.. automodule:: elliot.evaluation.metrics.rating.mae
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+elliot.evaluation.metrics.rating.mse module
+-------------------------------------------
+
+.. automodule:: elliot.evaluation.metrics.rating.mse
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+elliot.evaluation.metrics.rating.rmse module
+--------------------------------------------
+
+.. automodule:: elliot.evaluation.metrics.rating.rmse
+   :members:
+   :undoc-members:
+   :show-inheritance:
 
 Module contents
 ---------------

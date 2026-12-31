@@ -2,9 +2,9 @@ from typing import List, Optional, Tuple
 import torch
 from torch.utils.data import Dataset
 from torch.nn.utils.rnn import pad_sequence
-from tqdm import tqdm
 
 from elliot.evaluation.protocol.targets import EvalTargets
+from elliot.utils import logging
 
 
 class NegEvalDataset(Dataset):
@@ -51,7 +51,7 @@ class NegEvalDataset(Dataset):
             return None
 
         final_items = []
-        iter_data = tqdm(
+        iter_data = logging.progress(
             total=len(neg),
             desc=f"Adding {self._evaluation_set} items to sampled negatives",
             leave=False,

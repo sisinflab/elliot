@@ -1,17 +1,64 @@
 elliot.evaluation.metrics.bias package
 ======================================
 
-Subpackages
------------
+Submodules
+----------
 
-.. toctree::
-   :maxdepth: 4
+elliot.evaluation.metrics.bias.aclt module
+------------------------------------------
 
-   elliot.evaluation.metrics.bias.aclt
-   elliot.evaluation.metrics.bias.aplt
-   elliot.evaluation.metrics.bias.arp
-   elliot.evaluation.metrics.bias.pop_reo
-   elliot.evaluation.metrics.bias.pop_rsp
+.. automodule:: elliot.evaluation.metrics.bias.aclt
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+elliot.evaluation.metrics.bias.aplt module
+------------------------------------------
+
+.. automodule:: elliot.evaluation.metrics.bias.aplt
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+elliot.evaluation.metrics.bias.arp module
+-----------------------------------------
+
+.. automodule:: elliot.evaluation.metrics.bias.arp
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+elliot.evaluation.metrics.bias.extended\_pop\_reo module
+--------------------------------------------------------
+
+.. automodule:: elliot.evaluation.metrics.bias.extended_pop_reo
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+elliot.evaluation.metrics.bias.extended\_pop\_rsp module
+--------------------------------------------------------
+
+.. automodule:: elliot.evaluation.metrics.bias.extended_pop_rsp
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+elliot.evaluation.metrics.bias.pop\_reo module
+----------------------------------------------
+
+.. automodule:: elliot.evaluation.metrics.bias.pop_reo
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+elliot.evaluation.metrics.bias.pop\_rsp module
+----------------------------------------------
+
+.. automodule:: elliot.evaluation.metrics.bias.pop_rsp
+   :members:
+   :undoc-members:
+   :show-inheritance:
 
 Module contents
 ---------------

@@ -362,24 +362,23 @@ Elliot needs a MANDATORY field, ``dataset``, that identifies the name of the dat
 
 Output Configuration
 """""""""""""""""""""""
-Elliot lets the user specify where to store specific output files: the recommendation lists, the model weights, the evaluation results, and the logs:
+Elliot lets the user specify, in the ``output`` section, where to store the output files: the recommendation lists, the model weights and the evaluation results:
 
 .. code:: yaml
 
     experiment:
-      path_output_rec_result: this/is/the/path/
-      path_output_rec_weight: this/is/the/path/
-      path_output_rec_performance: this/is/the/path/
-      path_log_folder: this/is/the/path/
+      output:
+        recs: this/is/the/path/
+        weights: this/is/the/path/
+        performance: this/is/the/path/
 
-``path_output_rec_result`` lets the user define the path to the folder to store the recommendation lists.
+``recs`` lets the user define the path to the folder to store the recommendation lists.
 
-``path_output_rec_weight`` lets the user define the path to the folder to store the model weights.
+``weights`` lets the user define the path to the folder to store the model weights.
 
-``path_output_rec_performance`` lets the user define the path to the folder to store the evaluation results.
+``performance`` lets the user define the path to the folder to store the evaluation results.
 
-``path_log_folder`` lets the user define the path to the folder to store the logs.
-
+Relative paths start from the folder of the config file, and ``{0}`` is replaced with the dataset name.
 If not provided, Elliot creates a *results* folder in the parent folder of the config file location.
 
 Inside it, Elliot creates an experiment-specific folder with the name of the *dataset*, and there it creates the *recs/*, *weights/*, and *performance/* folders, respectively.
@@ -393,21 +392,21 @@ Evaluation Configuration
 Elliot provides several facilities to evaluate recommendation systems.
 The majority of the evaluation techniques require the computation of user-specific recommendation lists (some techniques use recommendation systems to perform knowledge completion or other tasks).
 
-To define the length of the user recommendation list, Elliot provides a specific mandatory field, ``top_k``, that takes an **int** representing the list length.
-
-Beyond the former general definition, to specify the evaluation configuration, we can insert a specific section:
+To specify the evaluation configuration, we can insert a specific section:
 
 .. code:: yaml
 
     experiment:
-      top_k: 50
       evaluation:
         cutoffs: [10, 5]
-        simple_metrics: [ nDCG, Precision, Recall]
+        top_k: 50
         relevance_threshold: 1
         paired_ttest: True
         wilcoxon_test: True
-        complex_metrics:
+        metrics:
+        - nDCG
+        - Precision
+        - Recall
         - metric: DSC
           beta: 2
         - metric: SRecall
@@ -416,47 +415,36 @@ Beyond the former general definition, to specify the evaluation configuration, w
 In that section, we can detail the main characteristics of our experimental benchmark.
 
 In particular, we can provide Elliot with the information regarding the metrics we want to compute.
-According to the metrics definition, some of them might require additional parameters or files.
-To make it easier for the user to pass metrics and optional arguments, Elliot partitions the metrics into simple_metrics and complex_metrics.
-
-simple_metrics can be inserted as a field into the evaluation section, and it takes as a value the list of the metrics we want to compute.
-In the simple metrics set, we find all the metrics that **DO NOT** require any other additional parameter or file:
-
+The ``metrics`` field lists the metrics to compute. A metric without parameters is given by its name
+(in any case: ``ndcg`` is ``nDCG``); a metric that takes parameters, some of which may be files, by its name
+(``metric``) followed by its parameters, as in DSC and SRecall above:
 
 .. code:: yaml
 
     experiment:
-      top_k: 50
       evaluation:
         cutoffs: [10, 5]
-        simple_metrics: [ nDCG, Precision, Recall]
+        metrics: [nDCG, Precision, Recall]
         relevance_threshold: 1
+
+The parameters of every metric are validated when the configuration is loaded: an unknown metric, an unknown
+parameter, a missing one or a value of the wrong type is an error. Without ``metrics``, Elliot computes nDCG.
+The fields ``simple_metrics`` and ``complex_metrics`` of previous versions are refused: they are both ``metrics`` now.
 
 
 The majority of the evaluation metrics relies on the notions of *cut-off* and *relevance threshold*.
 
-The cut-off is the maximum length of the recommendation list we want to consider when computing the metric (it could be different from the top k).
+The cut-off is the maximum length of the recommendation list we want to consider when computing the metric.
 To pass cut-off values, we can enable the ``cutoffs`` field and pass a single value or a **list of values**. Elliot will compute the evaluation results for each considered cut-off.
-If cutoffs field is not provided, ``top_k`` value is assumed as a cut-off.
+If cutoffs field is not provided, Elliot evaluates at 10 (or at ``top_k``, if given).
+
+``top_k`` is the length of the recommendation lists collected for every user, and written with ``save_recs``:
+by default, the largest cut-off. A longer list (e.g. ``top_k: 50`` with ``cutoffs: [10, 5]``) only serves to write
+longer recommendation lists; ``top_k`` cannot be shorter than the largest cut-off.
 
 The relevance threshold is the minimum value of the rating to consider a test transaction relevant for the evaluation process.
 We can pass the relevance threshold value to the corresponding ``relevance_threshold`` field.
 If not given, relevance_threshold is set to **0**.
-
-The set of metrics that require additional arguments is referred to as ``complex_metrics``.
-The inclusion of the metrics follows the syntax:
-
-.. code:: yaml
-
-    experiment:
-      evaluation:
-        complex_metrics:
-        - metric: complex_metric_name_0
-          parameter_0: 2
-        - metric: complex_metric_name_1
-          parameter_1: this/is/the/path.tsv
-
-where *parameter_0* and *parameter_1* are metric-specific parameters of any kind.
 
 For further details about the available metrics, please see the corresponding :ref:`section<Metrics>`.
 
@@ -520,28 +508,57 @@ In such cases, uses compatible values for testing, then remove** ``config_test``
 
 GPU Acceleration
 """""""""""""""""
-Elliot lets the user enable GPU acceleration with Tensorflow. To select the gpu on which we can run our experiments, use the following syntax:
+The ``device`` field selects where the models run:
 
 .. code:: yaml
 
     experiment:
-      gpu: 1
-
-If a negative value is passed, or the field is missing, the computation will take place on the CPU.
-
-Please note that the configuration of tensorflow to work with GPUs is not covered by this guide. Please refer to the Tensorflow documentation for that.
-
-For PyTorch models, the ``gpu`` field is ignored. Use ``device`` (or ``torch_device``) to select the runtime device:
-
-.. code:: yaml
-
-    experiment:
-      device: auto   # auto | cpu | cuda | cuda:0 | mps
+      device: auto   # auto | cpu | cuda | cuda:1 | mps
 
 ``auto`` prefers CUDA when available, then Apple ``mps`` on new Mac machines, otherwise CPU.
-You can also set ``ELLIOT_DEVICE`` as an environment variable to override the config.
+``cuda:1`` runs the whole experiment on the second GPU, the only one Elliot lets CUDA see
+(``CUDA_VISIBLE_DEVICES=1``): useful on machines whose GPUs are shared.
+Without ``device``, the ``ELLIOT_DEVICE`` environment variable is used, if set.
 If you run on Apple Silicon and hit unsupported operations, consider setting
 ``PYTORCH_ENABLE_MPS_FALLBACK=1`` to enable CPU fallback.
+
+Verbosity
+"""""""""
+The ``verbose`` field (default ``True``) decides what the terminal shows of the experiment:
+
+.. code:: yaml
+
+    experiment:
+      verbose: False
+
+With ``True`` the informative messages and the progress bars (data, negative sampling,
+training epochs, similarities, evaluation); with ``False`` only warnings and errors.
+The log file in ``log/`` keeps every message either way. Used as a library, the same
+switch is ``logging.init(verbose=False)`` (``from elliot.utils import logging``), or
+``logging.set_verbose`` at any time.
+
+Logging
+"""""""
+The ``logging`` section sets the levels, the format and the rotation of the terminal and
+of the log file (all optional, defaults shown):
+
+.. code:: yaml
+
+    experiment:
+      logging:
+        console_level: INFO     # DEBUG | INFO | WARNING | ERROR | CRITICAL
+        file_level: DEBUG
+        max_bytes: 5000000      # size of a log file before it is rotated
+        backup_count: 5         # rotated log files kept
+        json_file_logs: True    # a JSON object per line in the log file
+        include_location: True  # file and line of every message
+        color_console: True
+        app_name: elliot        # in the messages and in the name of the log file
+
+Like any field, it can be overridden from the command line, e.g.
+``experiment.logging.console_level=DEBUG``. Used as a library, the section is the first
+argument of ``logging.init``, as a dict or a ``LoggingConfig``:
+``logging.init({"console_level": "DEBUG"}, verbose=True)``.
 
 Recommendation Model Configuration
 """""""""""""""""""""""""""""""""""""""""
@@ -577,17 +594,15 @@ Then, we can insert a **list** of recommendation models in which each model resp
 
 meta is a mandatory field that lets the user define some parameters that all recommendation models share, but they can decline differently.
 
-The decision to save model weights and recommendations, the choice of the validation metric and cut-off, the chosen hyperparameter tuning strategy, the verbosity, and the frequency of the evaluation during the training belong to this category.
+The decision to save model weights and recommendations, the choice of the validation metric and cut-off, the chosen hyperparameter tuning strategy, and the frequency of the evaluation during the training belong to this category.
 
 In detail, use:
-
-``verbose`` **boolean** field to enable verbose logs
 
 ``save_recs`` **boolean** field to enable recommendation lists storage
 
 ``save_weights`` **boolean** field to enable model weights storage
 
-``validation_metric`` **mixed** field (**string** @ **int**) to define the simple metric and the cut-off used for the model selection. If not provided it takes the first provided simple metric, and the first cut-off.
+``validation_metric`` **mixed** field (**string** @ **int**) to define the metric (one of ``evaluation.metrics``, by its name) and the cut-off used for the model selection, maximized or minimized as the metric declares (e.g. RMSE is minimized). If not provided it takes the first metric, and the first cut-off.
 
 ``validation_rate`` **int** field: where applicable, define the iteration interval for the validation and test evaluation
 
@@ -613,7 +628,6 @@ Example:
             hyper_max_evals: 20
             hyper_opt_alg: tpe
             validation_rate: 1
-            verbose: True
             save_weights: True
             save_recs: True
             validation_metric: nDCG@10

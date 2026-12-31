@@ -6,7 +6,6 @@ Module description:
 
 import numpy as np
 import torch
-from tqdm import tqdm
 from scipy import sparse as sp
 from sklearn.utils.extmath import randomized_svd
 
@@ -14,6 +13,7 @@ from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.base_recommender import TraditionalRecommender
 from elliot.utils.registry import model_registry
+from elliot.utils import logging
 
 
 @model_registry.register()
@@ -42,19 +42,19 @@ class PureSVD(TraditionalRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
     
         self.user_vec, self.item_vec = None, None
         self.params_to_save = ['user_vec', 'item_vec']
 
     def initialize(self):
-        t = tqdm()
+        t = logging.progress()
         t.set_description("Computing")
 
         U, sigma, Vt = randomized_svd(self._interactions.sparse,

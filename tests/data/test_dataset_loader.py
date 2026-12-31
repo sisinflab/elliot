@@ -1,10 +1,12 @@
+import pandas as pd
 import pytest
 
-from elliot.dataset import DataSetLoader
+from elliot.dataset import DataSetLoader, Splitter
 from elliot.namespace import build_namespace
 from elliot.utils.enums import SessionStrategy
 from elliot.utils.folder import path_joiner
 
+from tests import build_folds
 from tests.data import params_dataset_loader_fail as p, data_folder, dataset_path
 
 current_path = path_joiner(__file__)
@@ -15,22 +17,29 @@ def get_loader(config_dict):
         "experiment": config_dict
     }
     config = build_namespace(config_path=current_path, config_data=config_data)
-    return DataSetLoader(config=config)
+    return DataSetLoader.from_config(config)
 
 def load_data(config_dict):
     loader = get_loader(config_dict)
     return loader.dataframe
 
 
+_flat = {"reader": {"header": True}}
+_sequential = {"sequential": True, "reader": {"format": "inline"}}
+
+
 class TestDataSetLoader:
 
-    def test_fixed(self):
+    @pytest.mark.parametrize("dataset,data_config", [
+        ("fixed_strategy", _flat), ("fixed_strategy_sequential", _sequential)
+    ])
+    def test_fixed(self, dataset, data_config):
         config = {
-            "dataset": "fixed_strategy",
+            "dataset": dataset,
             "data_config": {
                 "strategy": "fixed",
                 "data_folder": data_folder,
-                "reader": {"header": True}
+                **data_config
             }
         }
 
@@ -41,32 +50,39 @@ class TestDataSetLoader:
         assert train.shape[0] == 45
         assert test.shape[0] == 5
 
-    def test_fixed_with_validation(self):
+    @pytest.mark.parametrize("dataset,data_config", [
+        ("fixed_strategy_with_validation", _flat), ("fixed_strategy_with_validation_sequential", _sequential)
+    ])
+    def test_fixed_with_validation(self, dataset, data_config):
         config = {
-            "dataset": "fixed_strategy_with_validation",
+            "dataset": dataset,
             "data_config": {
                 "strategy": "fixed",
                 "data_folder": data_folder,
-                "reader": {"header": True}
+                **data_config
             }
         }
 
         df = load_data(config)
 
         folds, train, test = df[0]
+        assert len(folds) == 1
         assert folds[0][0].shape[0] == 40
         assert folds[0][1].shape[0] == 5
-        assert len(df[0][0]) == 1
         # The test fold trains on train + validation
         assert train.shape[0] == 45
         assert test.shape[0] == 5
 
-    def test_hierarchy(self):
+    @pytest.mark.parametrize("dataset,data_config", [
+        ("hierarchy_strategy", {}), ("hierarchy_strategy_sequential", _sequential)
+    ])
+    def test_hierarchy(self, dataset, data_config):
         config = {
-            "dataset": "hierarchy_strategy",
+            "dataset": dataset,
             "data_config": {
                 "strategy": "hierarchy",
-                "data_folder": data_folder
+                "data_folder": data_folder,
+                **data_config
             }
         }
 
@@ -105,13 +121,16 @@ class TestDataSetLoader:
         _, main_data = loader.build()
         assert main_data[0].train_set.dataframe.shape[0] == 45
 
-    def test_dataset(self):
+    @pytest.mark.parametrize("dataset,data_config", [
+        ("dataset_strategy", _flat), ("dataset_strategy_sequential", _sequential)
+    ])
+    def test_dataset(self, dataset, data_config):
         config = {
-            "dataset": "dataset_strategy",
+            "dataset": dataset,
             "data_config": {
                 "strategy": "dataset",
                 "dataset_path": dataset_path(),
-                "reader": {"header": True}
+                **data_config
             }
         }
 
@@ -119,114 +138,21 @@ class TestDataSetLoader:
 
         assert df.shape[0] == 50
 
-    def test_session_strategy_defaults_to_flat(self):
-        config = {
-            "dataset": "dataset_strategy",
-            "data_config": {
-                "strategy": "dataset",
-                "dataset_path": dataset_path(),
-                "reader": {"header": True}
-            }
-        }
+    def test_explicit_arguments(self):
+        splitting = {"test_splitting": {"strategy": "temporal_holdout", "test_ratio": 0.2}}
+        data_config = {"strategy": "dataset", "dataset_path": dataset_path(), "reader": {"header": True}}
+        config = build_namespace(config_path=current_path, config_data={
+            "experiment": {"dataset": "dataset_strategy", "data_config": data_config, "splitting": splitting}
+        })
 
-        loader = get_loader(config)
+        # Built without an experiment configuration, from the sections it reads
+        loader = DataSetLoader({**data_config, "dataset_path": dataset_path().format("dataset_strategy")})
+        splits = Splitter(loader.dataframe, splitting, seed=42).process_splitting()
 
-        assert loader.data_config.session_strategy == SessionStrategy.FLAT
-
-    def test_session_strategy_explicit_session_only(self):
-        config = {
-            "dataset": "dataset_strategy",
-            "data_config": {
-                "strategy": "dataset",
-                "dataset_path": dataset_path(),
-                "session_strategy": "session_only",
-                "reader": {"header": True}
-            }
-        }
-
-        loader = get_loader(config)
-
-        assert loader.data_config.session_strategy == SessionStrategy.SESSION_ONLY
-
-    def test_fixed_sequential(self):
-        config = {
-            "dataset": "fixed_strategy_sequential",
-            "data_config": {
-                "strategy": "fixed",
-                "data_folder": data_folder,
-                "sequential": True,
-                "reader": {"format": "inline"}
-            }
-        }
-
-        df = load_data(config)
-
-        folds, train, test = df[0]
-        assert folds == []
-        assert train.shape[0] == 45
-        assert test.shape[0] == 5
-
-    def test_fixed_with_validation_sequential(self):
-        config = {
-            "dataset": "fixed_strategy_with_validation_sequential",
-            "data_config": {
-                "strategy": "fixed",
-                "data_folder": data_folder,
-                "sequential": True,
-                "reader": {"format": "inline"}
-            }
-        }
-
-        df = load_data(config)
-
-        folds, train, test = df[0]
-        assert folds[0][0].shape[0] == 40
-        assert folds[0][1].shape[0] == 5
-        assert len(df[0][0]) == 1
-        # The test fold trains on train + validation
-        assert train.shape[0] == 45
-        assert test.shape[0] == 5
-
-    def test_hierarchy_sequential(self):
-        config = {
-            "dataset": "hierarchy_strategy_sequential",
-            "data_config": {
-                "strategy": "hierarchy",
-                "data_folder": data_folder,
-                "sequential": True,
-                "reader": {"format": "inline"}
-            }
-        }
-
-        df = load_data(config)
-
-        folds, train, test = df[0]
-        assert folds[0][0].shape[0] == 40
-        assert folds[0][1].shape[0] == 5
-        assert folds[1][0].shape[0] == 40
-        assert folds[1][1].shape[0] == 5
-        assert train.shape[0] == 45
-        assert test.shape[0] == 5
-
-        folds, train, test = df[1]
-        assert folds == []
-        assert train.shape[0] == 45
-        assert test.shape[0] == 5
-
-    def test_dataset_sequential(self):
-        config = {
-            "dataset": "dataset_strategy_sequential",
-            "data_config": {
-                "strategy": "dataset",
-                "dataset_path": dataset_path(),
-                "sequential": True,
-                "reader": {"format": "inline"}
-            }
-        }
-
-        df = load_data(config)
-
-        assert df.shape[0] == 50
+        (_, expected), (_, actual) = build_folds(DataSetLoader.from_config(config), config), loader.build(splits)
+        expected_train, actual_train = expected[0].train_set.dataframe, actual[0].train_set.dataframe
+        pd.testing.assert_frame_equal(actual_train, expected_train)
+        assert actual[0].get_mappings() == expected[0].get_mappings()
 
     def test_filter_nan(self):
         config = {
@@ -283,6 +209,22 @@ class TestDataSetLoader:
 
 
 class TestDataSetLoaderFailures:
+
+    def test_invalid_data_config(self):
+        # Sections are validated as in an experiment configuration
+        with pytest.raises(AttributeError, match="dataset_path"):
+            DataSetLoader({"strategy": "dataset"})
+
+    def test_data_config_of_other_type(self):
+        with pytest.raises(TypeError):
+            DataSetLoader(dataset_path())
+
+    def test_single_dataset_without_splits(self):
+        data_config = {"strategy": "dataset", "dataset_path": dataset_path().format("dataset_strategy"), "reader": {"header": True}}
+
+        # A single dataset is split apart, by a `Splitter`
+        with pytest.raises(ValueError, match="Splitter"):
+            DataSetLoader(data_config).build()
 
     @pytest.mark.parametrize("params", p["invalid_fixed"])
     def test_invalid_or_missing_params_fixed(self, params):
@@ -359,7 +301,7 @@ class TestSequenceProcessing:
         assert loader.data_config.session_strategy == SessionStrategy.FLAT
         assert "sessionId" not in loader.dataframe.columns
 
-    def test_sequential_session_only_derives_session_per_row(self):
+    def test_sequential_session_only_drops_single_row_users(self):
         config = {
             "dataset": "dataset_loader",
             "data_config": {
@@ -375,9 +317,9 @@ class TestSequenceProcessing:
         df = loader.dataframe
 
         assert list(df.columns) == ["userId", "itemId", "sessionId", "timestamp", "rating"]
-
-        u1 = df[df["userId"] == "1"].sort_values("timestamp")
-        assert list(u1["sessionId"]) == [0, 0, 0, 0, 0]
+        # A session per row (`test_multi_row_user_session_only`): every user has a
+        # single row, a single session, which can never be split
+        assert df.empty
 
     def test_wide_synthesizes_order_key(self):
         config = {
@@ -448,9 +390,9 @@ class TestSequenceProcessing:
     def test_rating_always_implicit(self):
         config = {
             "dataset": "dataset_loader",
-            "binarize": False,
             "data_config": {
                 "strategy": "dataset",
+                "binarize": False,
                 "dataset_path": dataset_path("sequence_wide"),
                 "sequential": True,
                 "reader": {"header": False}
@@ -514,8 +456,8 @@ class TestSequenceProcessing:
         u1 = df[df["userId"] == "1"].sort_values("timestamp")
         assert list(u1["sessionId"]) == [0, 0, 0, 1, 1, 1]
 
-        u2 = df[df["userId"] == "2"]
-        assert u2["sessionId"].nunique() == 1
+        # User 2 has a single session, which can never be split
+        assert "2" not in set(df["userId"])
 
     def test_interactions_with_real_timestamp_default_to_flat(self):
         config = {

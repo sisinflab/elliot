@@ -13,7 +13,7 @@ The first key component of the config file is the ``data_config`` section.
         train_path: this/is/the/path.tsv
         validation_path: this/is/the/path.tsv
         test_path: this/is/the/path.tsv
-      binarize: True
+        binarize: True
         side_information:
             - dataloader: FeatureLoader1
               map: this/is/the/path.tsv

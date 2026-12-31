@@ -1,15 +1,40 @@
 elliot.evaluation.metrics.coverage package
 ==========================================
 
-Subpackages
------------
+Submodules
+----------
 
-.. toctree::
-   :maxdepth: 4
+elliot.evaluation.metrics.coverage.item\_coverage module
+--------------------------------------------------------
 
-   elliot.evaluation.metrics.coverage.item_coverage
-   elliot.evaluation.metrics.coverage.num_retrieved
-   elliot.evaluation.metrics.coverage.user_coverage
+.. automodule:: elliot.evaluation.metrics.coverage.item_coverage
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+elliot.evaluation.metrics.coverage.num\_retrieved module
+--------------------------------------------------------
+
+.. automodule:: elliot.evaluation.metrics.coverage.num_retrieved
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+elliot.evaluation.metrics.coverage.user\_coverage module
+--------------------------------------------------------
+
+.. automodule:: elliot.evaluation.metrics.coverage.user_coverage
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+elliot.evaluation.metrics.coverage.user\_coverage\_at\_n module
+---------------------------------------------------------------
+
+.. automodule:: elliot.evaluation.metrics.coverage.user_coverage_at_n
+   :members:
+   :undoc-members:
+   :show-inheritance:
 
 Module contents
 ---------------

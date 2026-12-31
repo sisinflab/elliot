@@ -5,12 +5,19 @@ Simple results and trials storage for experiments.
 import json
 import numpy as np
 from enum import Enum
+from typing import Optional, Union, TYPE_CHECKING
 
 from elliot.evaluation.statistical_significance import PairedTTest, WilcoxonTest
-from elliot.namespace import ExperimentConfig, ResultsConfig, split_metric
+from elliot.namespace import OutputConfig, ResultsConfig, as_config, split_metric
 from elliot.result_handler.result_utils import attach_test_fold_stats
+from elliot.utils import logging
 from elliot.utils.enums import StatTest
 from elliot.utils.write import Writer
+
+if TYPE_CHECKING:
+    from elliot.evaluation import Evaluator
+    from elliot.hyperoptimization import RunOutcome
+
 
 _EVAL_RESULTS = "test_results"
 _EVAL_STD_RESULTS = "test_std_results"
@@ -26,26 +33,69 @@ STAT_TESTS = {
 
 
 class ResultHandler:
+    """Collects the results of the models of an experiment and writes them to a folder:
+    their test results (by cutoff, and of their variants apart), times, best
+    configurations, trials, statistics over the test folds and significance tests, as
+    the `results` section asks.
+
+    A component like the others: it takes the output folders, the evaluator the results were
+    computed with and the `results` section, never the experiment configuration.
+
+    Args:
+        output_config (OutputConfig | dict): The folders of an experiment (its
+            `output` section): the results are written to `performance`.
+        evaluator (Evaluator): The evaluator the results were computed with: its
+            significance tests (`paired_ttest`, `wilcoxon_test`), relevance threshold
+            and default metric (`default_metric`, of the best models file).
+        results_config (ResultsConfig | dict, optional): What to write (the `results` section
+            of an experiment). Defaults to its defaults.
+    """
     results_config: ResultsConfig
 
-    def __init__(self, config: ExperimentConfig):
+    def __init__(
+        self,
+        output_config: Union[OutputConfig, dict],
+        evaluator: "Evaluator",
+        results_config: Optional[Union[ResultsConfig, dict]] = None
+    ):
+        self.logger = logging.get_logger(self.__class__.__name__)
         self.writer = Writer()
 
-        self.results_config = config.results
-        self.output_folder = config.path_output_rec_performance
-        self.paired_ttest = config.evaluation.paired_ttest
-        self.wilcoxon_test = config.evaluation.wilcoxon_test
-        self.rel_threshold = config.evaluation.relevance_threshold
+        self.results_config = as_config(ResultsConfig, results_config if results_config is not None else {})
+        self.output_folder = as_config(OutputConfig, output_config).performance
+        evaluation = evaluator.evaluation_config
+        self.paired_ttest = evaluation.paired_ttest
+        self.wilcoxon_test = evaluation.wilcoxon_test
+        self.rel_threshold = evaluation.relevance_threshold
+        self.default_metric = evaluator.default_metric
 
         self.results = {}  # model_name -> result dict
         self.trials = {}   # model_name -> list[dict]
 
+        # Whether some model ran on several test folds: their best folds differ, so their
+        # per-user results cannot be paired by the significance tests
+        self._multiple_folds = False
+
         self._suffix = f"_relthreshold_{self.rel_threshold}"
+
+    def add_outcome(self, model_name: str, outcome: "RunOutcome", report: dict) -> None:
+        """Add a model trained and tested on a single test fold: the outcome of its
+        training (`train`, `tune`), with its trials, and the report of its test
+        (`evaluate(outcome.model, test_fold, ...)`).
+
+        Args:
+            model_name (str): Name of the model.
+            outcome (RunOutcome): The outcome of its training.
+            report (dict): The report of its test.
+        """
+        trials = [outcome.all_trial_results] if outcome.trials is not None else None
+        self.add_model(model_name, [{"loss": None, **outcome.results, **report}], trials)
 
     def add_model(self, model_name, fold_results, fold_trials=None):
         """Keep, of the test folds of a model, the one of lowest loss (the first if no
-        fold has a loss, e.g. a `ProxyRecommender`), with its trials and, with
-        `save_fold_stats`, the mean and std of the test results over the folds.
+        fold has a loss, e.g. restored weights or external recommendations), with its
+        trials and, with `save_fold_stats`, the mean and std of the test results over
+        the folds.
 
         Args:
             model_name (str): Name of the configured model.
@@ -56,6 +106,7 @@ class ResultHandler:
         Returns:
             int: The index of the best test fold.
         """
+        self._multiple_folds |= len(fold_results) > 1
         losses = [np.inf if result["loss"] is None else result["loss"] for result in fold_results]
         best = int(np.argmin(losses))
         best_eval = fold_results[best]
@@ -99,13 +150,19 @@ class ResultHandler:
             self.save_times(output=output)
 
         if self.results_config.save_best_models:
-            metric, cutoff = split_metric(self.results_config.default_metric)
+            metric, cutoff = split_metric(self.default_metric)
             self.save_best_models(output=output, default_metric=metric, default_k=cutoff)
 
         if self.results_config.save_trials:
             self.save_trials(output=output)
 
-        if self.results_config.save_statistical:
+        if self.results_config.save_statistical and (self.paired_ttest or self.wilcoxon_test) \
+                and self._multiple_folds:
+            self.logger.warning(
+                "You are using a splitting strategy with folds. "
+                "Paired TTest and Wilcoxon Test are not available!"
+            )
+        elif self.results_config.save_statistical:
             if self.paired_ttest:
                 self.save_statistical_results(StatTest.PAIRED_TTEST, output=output)
             if self.wilcoxon_test:
@@ -277,7 +334,8 @@ class ResultHandler:
 
         for model_name, params in results.items():
             models += [{
-                "meta": params["meta"],
+                # External recommendations have no meta parameters
+                "meta": params.get("meta", {}),
                 "recommender": model_name,
                 "configuration": {key: value for key, value in params.items() if key != "meta"},
             }]

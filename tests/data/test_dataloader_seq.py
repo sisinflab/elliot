@@ -6,6 +6,7 @@ from elliot.namespace import build_namespace
 from elliot.utils.enums import SessionStrategy
 from elliot.utils.folder import path_joiner
 
+from tests import build_folds
 from tests.data import data_folder, dataset_path
 
 current_path = path_joiner(__file__)
@@ -37,9 +38,8 @@ def _load_data(config_dict={}, load_as_session_only=False):
                     "leave_n_out": 1 if load_as_session_only else 2
                 }
             },
-            "top_k": 10,
             "evaluation": {
-                "simple_metrics": ["nDCG"],
+                "metrics": ["nDCG"],
                 "protocol": ({"target": "last"} if load_as_session_only else {})
             },
             **config_dict
@@ -48,8 +48,8 @@ def _load_data(config_dict={}, load_as_session_only=False):
 
     config = build_namespace(config_path=current_path, config_data=config_data)
 
-    loader = DataSetLoader(config=config)
-    val_data, main_data = loader.build()
+    loader = DataSetLoader.from_config(config)
+    val_data, main_data = build_folds(loader, config)
 
     return val_data[0][0], main_data[0]
 

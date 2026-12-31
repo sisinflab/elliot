@@ -67,13 +67,13 @@ class VBPR(TorchRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
 
         # Visual features of the items
         self._features = ItemFeatures(self._side_info.get(self.loaders[0])["visual_features"], self._device)

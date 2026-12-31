@@ -7,7 +7,6 @@ from elliot.dataset.modular_loaders import SideInformation
 from elliot.dataset.interactions import Interactions
 from elliot.dataset.sessions import Sessions
 from elliot.dataset.side_info import FoldSideInfo
-from elliot.namespace import ExperimentConfig
 from elliot.utils import logging
 
 if TYPE_CHECKING:
@@ -23,7 +22,6 @@ class DataSet:
     only hosts it, so that it lives (and is shared) exactly as long as the fold.
 
     Args:
-        config (ExperimentConfig): Experiment configuration object.
         train_data (pd.DataFrame): Train interactions.
         eval_data (pd.DataFrame): Eval (test/validation) interactions.
         side_info (SideInformation, optional): Shared, centrally-cached side-information handle.
@@ -41,7 +39,6 @@ class DataSet:
 
     def __init__(
         self,
-        config: ExperimentConfig,
         train_data: pd.DataFrame,
         eval_data: pd.DataFrame,
         side_info: Optional[SideInformation] = None,
@@ -53,7 +50,6 @@ class DataSet:
         self.logger = logging.get_logger(self.__class__.__name__)
 
         # Initializing variables
-        self.config = config
         self.args = args
         self.kwargs = kwargs
 
@@ -191,6 +187,11 @@ class DataSet:
     @protocol.setter
     def protocol(self, protocol: "EvalProtocol"):
         self._protocol = protocol
+
+    @property
+    def has_protocol(self) -> bool:
+        """Whether an evaluation protocol has been attached to this dataset."""
+        return self._protocol is not None
 
     def get_mappings(self) -> Tuple[Dict[Any, int], Dict[Any, int]]:
         """Return this fold's (user, item) public-to-private id mappings.

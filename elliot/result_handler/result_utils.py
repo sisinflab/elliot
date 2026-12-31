@@ -1,3 +1,5 @@
+from typing import Any, Dict, Optional
+
 import numpy as np
 
 
@@ -59,3 +61,36 @@ def attach_test_fold_stats(best_eval, fold_results):
         return
     best_eval["test_mean_results"] = _aggregate(fold_results, "test_results", np.mean)
     best_eval["test_std_results"] = _aggregate(fold_results, "test_results", np.std)
+
+
+def evaluation_report(
+    name: str,
+    params: Dict[str, Any],
+    results: dict,
+    label: str = "test",
+    variant_results: Optional[dict] = None
+) -> dict:
+    """The report of an evaluation, as the result handling expects it.
+
+    Args:
+        name (str): The name of what was evaluated.
+        params (Dict[str, Any]): Its parameters.
+        results (dict): The results of the evaluation, by cutoff (`Evaluator.score`).
+        label (str): "val" or "test". Defaults to "test".
+        variant_results (dict, optional): The results of the variants of the model in
+            the same evaluation; reported, under `<label>_variant_results`, only if any.
+
+    Returns:
+        dict: The report.
+    """
+    report = {
+        "name": name,
+        "params": params,
+        f"{label}_results": {k: result_dict[f"{label}_results"] for k, result_dict in results.items()},
+        f"{label}_statistical_results": {
+            k: result_dict[f"{label}_statistical_results"] for k, result_dict in results.items()
+        }
+    }
+    if variant_results:
+        report[f"{label}_variant_results"] = variant_results
+    return report

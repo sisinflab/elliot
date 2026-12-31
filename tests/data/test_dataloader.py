@@ -6,6 +6,7 @@ from elliot.dataset import DataSetLoader
 from elliot.namespace import build_namespace
 from elliot.utils.folder import path_joiner
 
+from tests import build_folds
 from tests.data import data_folder, dataset_path
 
 current_path = path_joiner(__file__)
@@ -13,8 +14,8 @@ current_path = path_joiner(__file__)
 
 def train_data(train_set=None, side_info=None, **kwargs):
     data_obj = (
-        side_info 
-        if side_info is not None else train_set 
+        side_info
+        if side_info is not None else train_set
         if train_set is not None else _load_data()
     )
     train_dataloader = data_obj.get_dataloader(**kwargs)
@@ -35,8 +36,8 @@ def _load_data():
 
     config = build_namespace(config_path=current_path, config_data=config_data)
 
-    loader = DataSetLoader(config=config)
-    _, main_data = loader.build()
+    loader = DataSetLoader.from_config(config)
+    _, main_data = build_folds(loader, config)
 
     return main_data[0].train_set
 
@@ -66,8 +67,8 @@ def _load_kg_data():
 
     config = build_namespace(config_path=current_path, config_data=config_data)
 
-    loader = DataSetLoader(config=config)
-    _, main_data = loader.build()
+    loader = DataSetLoader.from_config(config)
+    _, main_data = build_folds(loader, config)
 
     return main_data[0].side_info
 

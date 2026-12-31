@@ -26,22 +26,6 @@ elliot.evaluation.metrics.base\_metric module
    :undoc-members:
    :show-inheritance:
 
-elliot.evaluation.metrics.metrics\_utils module
------------------------------------------------
-
-.. automodule:: elliot.evaluation.metrics.metrics_utils
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-elliot.evaluation.metrics.statistical\_array\_metric module
------------------------------------------------------------
-
-.. automodule:: elliot.evaluation.metrics.statistical_array_metric
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 Module contents
 ---------------
 

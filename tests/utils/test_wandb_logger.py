@@ -28,7 +28,7 @@ def get_config(monkeypatch, mode="offline"):
     config = SimpleNamespace(
         wandb=WandBConfig(mode=mode, project="elliot-tests") if mode != "disabled" else None,
         dataset="movielens",
-        top_k=10,
+        evaluation=SimpleNamespace(top_k=None, cutoffs=[10]),
         random_seed=42
     )
     return config, runs

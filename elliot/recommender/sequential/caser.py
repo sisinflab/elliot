@@ -74,14 +74,14 @@ class Caser(SequentialRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         sessions: Sessions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, sessions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, sessions, *args, **kwargs)
 
         # Embeddings
         self.user_embedding = nn.Embedding(self._num_users, self.factors)

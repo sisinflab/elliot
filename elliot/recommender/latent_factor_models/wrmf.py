@@ -6,13 +6,13 @@ Module description:
 
 import numpy as np
 import torch
-from tqdm import tqdm
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.base_recommender import NumpyRecommender
 from elliot.recommender.init import normal_init
 from elliot.utils.registry import model_registry
+from elliot.utils import logging
 
 
 @model_registry.register()
@@ -48,13 +48,13 @@ class WRMF(NumpyRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
 
         # Use raw per-pair interaction counts as the confidence signal,
         # so a user repeating the same interaction contributes extra confidence
@@ -78,7 +78,7 @@ class WRMF(NumpyRecommender):
         YtY = self.Y.T @ self.Y
 
         # === USER UPDATES ===
-        for u in tqdm(range(self._num_users), desc="Updating users"):
+        for u in logging.progress(range(self._num_users), desc="Updating users"):
             row_start, row_end = C.indptr[u], C.indptr[u + 1]
             item_idx = C.indices[row_start:row_end]
             Cu = C.data[row_start:row_end]
@@ -95,7 +95,7 @@ class WRMF(NumpyRecommender):
         # === ITEM UPDATES ===
         # Of the user factors just updated
         XtX = self.X.T @ self.X
-        for i in tqdm(range(self._num_items), desc="Updating items"):
+        for i in logging.progress(range(self._num_items), desc="Updating items"):
             col_start, col_end = C_.indptr[i], C_.indptr[i + 1]
             user_idx = C_.indices[col_start:col_end]
             Ci = C_.data[col_start:col_end]

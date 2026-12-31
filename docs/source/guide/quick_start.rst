@@ -16,7 +16,7 @@ explicit structure can generate a rigorous experiment.
     run_experiment("configuration/file/path")
 
     # Hydra-driven overrides let you tweak values without editing the YAML
-    run_experiment("configuration/file/path", config_overrides=["experiment.top_k=20"])
+    run_experiment("configuration/file/path", config_overrides=["experiment.evaluation.cutoffs=[10,20]"])
 
 The following file is a simple configuration for an experimental setup.
 It contains all the instructions to get the MovieLens-1M catalog from a
@@ -29,12 +29,11 @@ search strategy for an Item-KNN model. Grid search is enabled via
 different models equipped with two different neighbors' values will be
 trained and compared to select the best configuration. Moreover, this
 configuration obliges Elliot to save the
-recommendation lists with at most 10 items per user as suggest by top\_k
-property.
+recommendation lists with at most 10 items per user, as long as the largest
+cutoff.
 
 In this basic experiment, only a simple metric is considered in the
-final evaluation study. The candidate metric is nDCG for a cutoff equal
-to top\_k, unless otherwise noted.
+final evaluation study. The candidate metric is nDCG for a cutoff of 10.
 
 .. code:: yaml
 
@@ -55,8 +54,8 @@ to top\_k, unless otherwise noted.
             neighbors: [50, 100]
             similarity: cosine
         evaluation:
-          simple_metrics: [nDCG]
-        top_k: 10
+          metrics: [nDCG]
+          cutoffs: [10]
 
 
 Basic Configuration
@@ -69,7 +68,7 @@ The configuration specifies the data loading information, i.e., semantic feature
 In particular, the latter supplies an entirely automated way of preprocessing the dataset, which is often a time-consuming
 and non-easily-reproducible phase.
 
-The simple_metrics field allows computing accuracy and beyond-accuracy metrics, with two top-k cut-off values (5 and 10)
+The metrics field allows computing accuracy and beyond-accuracy metrics, with two top-k cut-off values (5 and 10)
 by merely inserting the list of desired measures, e.g., [Precision, nDCG, ...].
 The knowledge-aware recommendation model, AttributeItemKNN, is compared against two baselines: Random and ItemKNN,
 along with a user-implemented model that is external.MostPop.

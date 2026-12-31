@@ -79,9 +79,9 @@ def rank_within_groups(groups: np.ndarray, values: np.ndarray) -> np.ndarray:
     return rank
 
 
-# Submodules import the helpers above from the package: keep these imports after them
 from .dataset import DataSet
 from .interactions import Interactions
 from .sessions import Sessions
 from .side_info import FoldSideInfo
 from .loader_coordinator import DataSetLoader
+from .splitting import Splitter

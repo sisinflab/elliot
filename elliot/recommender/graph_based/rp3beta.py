@@ -7,13 +7,13 @@ Module description:
 import numpy as np
 from scipy.sparse import csr_matrix, diags
 import torch
-from tqdm import tqdm
 from sklearn.preprocessing import normalize
 
 from elliot.dataset import Interactions
 from elliot.namespace import RecommenderConfig
 from elliot.recommender.base_recommender import TraditionalRecommender
 from elliot.utils.registry import model_registry
+from elliot.utils import logging
 
 
 @model_registry.register()
@@ -26,13 +26,13 @@ class RP3beta(TraditionalRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
 
         if self.neighborhood == -1:
             self.neighborhood = self._interactions.dims[1]
@@ -74,7 +74,7 @@ class RP3beta(TraditionalRecommender):
         rows, cols, values = [], [], []
         block_dim = Pui.shape[1] // 50
 
-        t = tqdm(total=(Pui.shape[1] // block_dim))
+        t = logging.progress(total=(Pui.shape[1] // block_dim))
         t.set_description("Computing")
 
         # Process matrix in blocks along rows

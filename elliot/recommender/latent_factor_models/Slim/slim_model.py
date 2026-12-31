@@ -10,7 +10,7 @@ import numpy as np
 import sys
 import scipy.sparse as sp
 from sklearn.linear_model import ElasticNet
-from elliot.utils import logging as elog
+from elliot.utils import logging
 
 
 class SlimModel(object):
@@ -24,7 +24,7 @@ class SlimModel(object):
         self._alpha = alpha
         self._epochs = epochs
         self._neighborhood = neighborhood
-        self.logger = elog.get_logger(self.__class__.__name__)
+        self.logger = logging.get_logger(self.__class__.__name__)
 
         self.md = ElasticNet(alpha=self._alpha,
                              l1_ratio=self._l1_ratio,

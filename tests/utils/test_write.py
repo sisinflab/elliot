@@ -228,11 +228,6 @@ class TestWriteModel:
 
         assert check_path(writer_path(tmp_path, "best-weights-mymodel", ext="pt"))
 
-    def test_custom_prefix(self, tmp_path):
-        write_model({"weights": [1]}, tmp_path, model_name="mymodel", prefix="pretrained-weights")
-
-        assert check_path(writer_path(tmp_path, "pretrained-weights-mymodel", ext="pth"))
-
 
 class TestWriteRecommendations:
 
@@ -259,101 +254,6 @@ class TestWriteRecommendations:
         write_recommendations({"1": [("1", 0.5)]}, save_folder, model_name="mymodel")
 
         assert check_path(path_joiner(save_folder, "mymodel.tsv"))
-
-
-# class TestWriteResults:
-#
-#     def test_writes_tabular_when_not_triplets(self, tmp_path):
-#         results = {5: {"model_a": {"nDCG": 0.5, "Precision": 0.3}}}
-#         save_folder = str(tmp_path)
-#
-#         Writer().write_results(results, save_folder)
-#
-#         files = list(Path(save_folder).glob("rec_cutoff_5*.tsv"))
-#         assert len(files) == 1
-#         assert files[0].read_text(encoding="utf-8") == "model_a\t0.5\t0.3\n"
-#
-#     def test_writes_triplets_when_requested(self, tmp_path):
-#         results = {5: {"model_a": {"nDCG": 0.5, "Precision": 0.3}}}
-#         save_folder = str(tmp_path)
-#
-#         Writer().write_results(results, save_folder, triplets=True)
-#
-#         files = list(Path(save_folder).glob("triplets_rec_cutoff_5*.tsv"))
-#         assert len(files) == 1
-#         assert files[0].read_text(encoding="utf-8") == "model_a\tnDCG\t0.5\nmodel_a\tPrecision\t0.3\n"
-#
-#     def test_skips_empty_cutoffs(self, tmp_path):
-#         save_folder = str(tmp_path)
-#
-#         Writer().write_results({5: {}}, save_folder)
-#
-#         assert list(Path(save_folder).iterdir()) == []
-#
-#
-# class TestWriteTimes:
-#
-#     def test_writes_timing_data(self, tmp_path):
-#         save_folder = str(tmp_path)
-#
-#         Writer().write_times({"model_a": {"train_time": 1.23}}, save_folder)
-#
-#         files = list(Path(save_folder).glob("rec_training_time*.tsv"))
-#         assert len(files) == 1
-#         assert files[0].read_text(encoding="utf-8") == "model_a\t1.23\n"
-#
-#
-# class TestWriteTrials:
-#
-#     def test_writes_json_format(self, tmp_path):
-#         save_folder = str(tmp_path)
-#
-#         Writer().write_trials({"model_a": [{"loss": 0.1}, {"loss": 0.2}]}, save_folder)
-#
-#         files = list(Path(save_folder).glob("trials_model_a*.json"))
-#         assert len(files) == 1
-#         assert json.loads(files[0].read_text(encoding="utf-8")) == [{"loss": 0.1}, {"loss": 0.2}]
-#
-#     def test_writes_tabular_format(self, tmp_path):
-#         save_folder = str(tmp_path)
-#
-#         Writer().write_trials({"model_a": [{"loss": 0.1}]}, save_folder, frmt="tabular")
-#
-#         files = list(Path(save_folder).glob("trials_model_a*.tsv"))
-#         assert len(files) == 1
-#         assert files[0].read_text(encoding="utf-8") == "0.1\n"
-#
-#
-# class TestWriteParams:
-#
-#     def test_writes_params_json(self, tmp_path):
-#         save_folder = str(tmp_path)
-#         params = [{"default_validation_cutoff": 10, "lr": 0.01}]
-#
-#         Writer().write_params(params, save_folder)
-#
-#         files = list(Path(save_folder).glob("bestmodelparams_cutoff_10*.json"))
-#         assert len(files) == 1
-#         assert json.loads(files[0].read_text(encoding="utf-8")) == params
-#
-#
-# class TestWriteStatisticalResults:
-#
-#     def test_writes_stat_results(self, tmp_path):
-#         save_folder = str(tmp_path)
-#
-#         Writer().write_statistical_results({5: {"model_a": [0.1, 0.2]}}, save_folder, stat_test="wilcoxon")
-#
-#         files = list(Path(save_folder).glob("stat_wilcoxon_cutoff_5*.tsv"))
-#         assert len(files) == 1
-#         assert files[0].read_text(encoding="utf-8") == "0.1\n0.2\n"
-#
-#     def test_skips_when_empty(self, tmp_path):
-#         save_folder = str(tmp_path)
-#
-#         Writer().write_statistical_results({}, save_folder)
-#
-#         assert list(Path(save_folder).iterdir()) == []
 
 
 class TestWriteDictAsTable:
@@ -395,7 +295,7 @@ class TestReaderWriterInteroperability:
 
         write_tabular(df, path, header=True)
         back = read_tabular(path, header=True)
-    
+
         assert list(back.columns) == ["userId", "rating"]
         assert back["rating"].tolist() == [5, 3]
 
@@ -455,14 +355,6 @@ class TestReaderWriterInteroperability:
         sessions = back.groupby("timestamp")["itemId"].apply(list).sort_index()
         assert list(sessions) == [["1", "2"], ["3", "4"]]
 
-    def test_model_roundtrip(self, tmp_path):
-        model_obj = {"weights": [1, 2, 3]}
-
-        write_model(model_obj, tmp_path, model_name="mymodel")
-        loaded = read_model(path_joiner(tmp_path, f"{model_file_name('mymodel')}.pth"))
-
-        assert loaded == model_obj
-
     def test_long_model_name_roundtrip(self, tmp_path):
         model_obj = {"weights": [1, 2, 3]}
         model_name = "IRGAN_" + "_".join(f"param{i}=0$1000" for i in range(40))
@@ -479,14 +371,6 @@ class TestReaderWriterInteroperability:
         loaded = read_model(path_joiner(tmp_path, "pretrained-weights-mymodel.pth"))
 
         assert loaded == model_obj
-
-    def test_json_roundtrip(self, tmp_path):
-        path = writer_path(tmp_path, "data", ext="json")
-
-        write_json({"a": 1, "b": [1, 2, 3]}, path)
-        loaded = read_json(path)
-
-        assert loaded == {"a": 1, "b": [1, 2, 3]}
 
     # Non-ASCII ids must survive a round trip whatever the platform default encoding
     @pytest.mark.parametrize("format", ["wide", "inline"])
@@ -510,9 +394,9 @@ class TestReaderWriterInteroperability:
     def test_json_roundtrip_non_ascii(self, tmp_path):
         path = writer_path(tmp_path, "data_non_ascii", ext="json")
 
-        write_json({"item": "café"}, path)
+        write_json({"a": 1, "b": [1, 2, 3], "item": "café"}, path)
 
-        assert read_json(path) == {"item": "café"}
+        assert read_json(path) == {"a": 1, "b": [1, 2, 3], "item": "café"}
 
 
 if __name__ == '__main__':

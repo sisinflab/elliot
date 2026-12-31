@@ -66,13 +66,13 @@ class NGCF(GraphMixin, TorchRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super(NGCF, self).__init__(params, seed, interactions, *args, **kwargs)
+        super(NGCF, self).__init__(model_config, seed, interactions, *args, **kwargs)
 
         # Initialize the hidden dimensions
         self.weight_size_list = [self.factors] * (self.n_layers + 1)

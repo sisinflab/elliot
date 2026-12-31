@@ -1,10 +1,9 @@
 from typing import Any, Dict, Optional, Set, Tuple
-from logging import LoggerAdapter
 from abc import ABC, abstractmethod
 
 from elliot.namespace import SideInformationConfig
 from elliot.dataset.modular_loaders.formats import Payload
-from elliot.utils import logging as elog
+from elliot.utils import logging
 from elliot.utils.enums import AlignmentMode, EntityAxis, Materialization
 from elliot.utils.read import Reader
 
@@ -25,19 +24,18 @@ class AbstractLoader(ABC):
         self,
         users: Set[Any],
         items: Set[Any],
-        ns: SideInformationConfig,
-        logger: Optional[LoggerAdapter] = None
+        side_info_config: SideInformationConfig
     ):
-        self.logger = logger or elog.get_logger(self.__class__.__name__)
-        self.reader = Reader(self.logger)
+        self.logger = logging.get_logger(self.__class__.__name__)
+        self.reader = Reader()
 
         # Initializing variables
         self.users = users
         self.items = items
 
-        self._reader_config = ns.reader
+        self._reader_config = side_info_config.reader
 
-        self.set_params(ns)
+        self.set_params(side_info_config)
 
     @property
     def name(self) -> str:

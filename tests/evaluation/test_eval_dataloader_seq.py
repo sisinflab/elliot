@@ -6,6 +6,7 @@ from elliot.namespace import build_namespace
 from elliot.utils.enums import SessionStrategy
 from elliot.utils.folder import path_joiner
 
+from tests import build_folds
 from tests.evaluation import params_eval_protocol_fail as p
 from tests.data import data_folder, dataset_path
 
@@ -39,7 +40,6 @@ def _load_data(protocol_dict={}, config_dict={}, load_as_session_only=False):
                     "leave_n_out": 1 if load_as_session_only else 2
                 }
             },
-            "top_k": 10,
             "evaluation": {
                 "protocol": {
                     **({"target": "last"} if load_as_session_only else {}),
@@ -52,15 +52,15 @@ def _load_data(protocol_dict={}, config_dict={}, load_as_session_only=False):
 
     config = build_namespace(config_path=current_path, config_data=config_data)
 
-    loader = DataSetLoader(config=config)
-    val_data, main_data = loader.build()
+    loader = DataSetLoader.from_config(config)
+    val_data, main_data = build_folds(loader, config)
 
     prepare_protocols(config, val_data, main_data)
 
     return val_data[0][0], main_data[0]
 
 
-class TestEvalDataloader:
+class TestSequentialEvalDataloader:
 
     def test_session_only_full_eval_rows(self):
         params = {
@@ -364,7 +364,7 @@ class TestEvalDataloader:
         assert row1_negatives == row2_negatives == flat_negatives_user2
 
 
-class TestEvalDataloaderFailures:
+class TestSequentialEvalDataloaderFailures:
 
     @pytest.mark.parametrize("params", p["invalid_session_only_target"])
     def test_session_only_unavailable_targets(self, params):

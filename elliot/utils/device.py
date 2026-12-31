@@ -1,4 +1,6 @@
+from typing import Optional
 import os
+import re
 import torch
 
 _DEVICE = None
@@ -54,17 +56,22 @@ def get_device():
     return _DEVICE
 
 
-def configure_device(config):
-    """Select the devices of an experiment: the GPU visible to CUDA (`gpu`), then the
-    torch device (`device`, or `torch_device`; `ELLIOT_DEVICE` or auto-detection if
-    neither is set).
+def configure_device(device: Optional[str] = None) -> torch.device:
+    """Select the torch device of an experiment. `cuda:<n>` makes the n-th GPU the
+    only one visible to CUDA (`CUDA_VISIBLE_DEVICES`), so that every computation,
+    the accelerated metrics' included, runs on it as `cuda`; it must be selected before
+    CUDA is first used.
 
     Args:
-        config (ExperimentConfig): Experiment configuration.
+        device (str, optional): `auto`, `cpu`, `mps`, `cuda` or `cuda:<n>`. Defaults to
+            the `ELLIOT_DEVICE` environment variable, or to the first available among
+            CUDA, MPS and CPU.
 
     Returns:
         torch.device: The selected torch device.
     """
-    if config.gpu is not None:
-        os.environ["CUDA_VISIBLE_DEVICES"] = str(config.gpu)
-    return set_device(config.device or config.torch_device)
+    gpu = re.fullmatch(r"cuda:(\d+)", str(device).strip().lower()) if device is not None else None
+    if gpu is not None:
+        os.environ["CUDA_VISIBLE_DEVICES"] = gpu.group(1)
+        device = "cuda"
+    return set_device(device)

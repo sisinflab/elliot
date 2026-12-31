@@ -4,47 +4,88 @@ Module description:
 """
 
 
-from typing import Optional
+from typing import Callable, List, Optional, Union
 import numpy as np
 import time
 from hyperopt import STATUS_OK
 from pydantic import BaseModel, TypeAdapter
 
+from elliot.dataset import DataSet
+from elliot.evaluation import Evaluator
+from elliot.evaluation.metrics import canonical_metric_name, is_minimized
 from elliot.hyperoptimization import get_trainer
-from elliot.namespace import RecommenderConfig, split_metric, MINIMIZED_METRICS
+from elliot.namespace import OutputConfig, RecommenderConfig, split_metric
 from elliot.result_handler import aggregate_val_folds_results
-from elliot.utils import logging, wandb_logger
-from elliot.utils.registry import model_registry
+from elliot.utils import logging
+
+
+def build_model(model_class, model_config, fold, seed: int):
+    """Build a model of `model_class` with the hyperparameters `model_config` on the training
+    data of `fold`: its interactions, sessions and side information.
+
+    Args:
+        model_class (type): The recommender class.
+        model_config (RecommenderConfig | dict): Its hyperparameters, with fixed values.
+        fold (DataSet): The fold the model trains on.
+        seed (int): The random seed.
+
+    Returns:
+        AbstractRecommender: The model, not trained yet.
+    """
+    return model_class(
+        model_config=model_config,
+        seed=seed,
+        interactions=fold.train_set,
+        sessions=fold.train_sessions,
+        side_info=fold.side_info
+    )
 
 
 class ModelCoordinator(object):
-    """
-    This class handles the selection of hyperparameters for the hyperparameter tuning realized with HyperOpt.
+    """Trains the configurations of a model on its validation folds, for the
+    hyperparameter search (`objective`, the loss of a configuration to minimize) or for
+    a model with fixed hyperparameters (`single`), and the best one on the whole
+    training set of the test fold (`train`). It takes the arguments of the search, not
+    the experiment configuration: `tune` builds it.
     """
 
     def __init__(
         self,
-        train_val_data,
-        main_data,
-        config,
-        model_config,
-        model_name,
-        test_fold_index: int
+        model_class: type,
+        model_config: RecommenderConfig,
+        val_folds: List[DataSet],
+        test_fold: Optional[DataSet] = None,
+        evaluator: Optional[Evaluator] = None,
+        seed: int = 42,
+        output_config: Optional[Union[OutputConfig, dict]] = None,
+        on_trial: Optional[Callable[..., None]] = None
     ):
         """
-        The constructor creates a Placeholder of the recommender model.
-
-        :param base: a SimpleNamespace that contains the configuration (main level) options
-        :param params: a SimpleNamespace that contains the hyper-parameters of the model
-        :param model_class: the class of the recommendation model
+        Args:
+            model_class (type): The recommender class.
+            model_config (RecommenderConfig): Configuration of the model, a search space
+                or fixed hyperparameters.
+            val_folds (List[DataSet]): The validation folds, the configurations are
+                trained and validated on.
+            test_fold (DataSet, optional): The test fold, the best configuration is
+                trained on (`train`); None to keep the model trained on the single
+                validation fold.
+            evaluator (Evaluator, optional): The evaluator given to every trainer.
+            seed (int): The random seed of the models.
+            output_config (OutputConfig | dict, optional): The folders the trainers write to.
+            on_trial (Callable, optional): Called after every configuration with its
+                `trial_index`, `hyperparams` (None for fixed hyperparameters),
+                `objective` and `payload` (e.g. the W&B logging of an experiment).
         """
         self.logger = logging.get_logger(self.__class__.__name__)
-        self.train_val_data = train_val_data
-        self.main_data = main_data
-        self.config = config
+        self.model_class = model_class
         self.model_config = model_config
-        self.test_fold_index = test_fold_index
-        self.model_name = model_name
+        self.val_folds = val_folds
+        self.test_fold = test_fold
+        self.evaluator = evaluator
+        self.seed = seed
+        self.output_config = output_config
+        self.on_trial = on_trial
         self.model_config_index = 0
 
     def run(self, args: Optional[dict] = None) -> dict:
@@ -61,35 +102,22 @@ class ModelCoordinator(object):
         reports = []
         fold_trends = []
 
-        # The trained model is reused for testing only if it was trained on the test fold's
-        # own train; otherwise (e.g. test train being train+val) it gets retrained by `train()`
-        save_model = (
-            len(self.train_val_data) == 1
-            and self.train_val_data[0].train_set is self.main_data.train_set
+        # The trainer (its trained model) is kept only if it trained on the test fold's
+        # own train (or there is no test fold); otherwise `train()` retrains it
+        save_model = len(self.val_folds) == 1 and (
+            self.test_fold is None or self.val_folds[0].train_set is self.test_fold.train_set
         )
 
-        for train_val_index, train_val_obj in enumerate(self.train_val_data):
+        for val_index, val_fold in enumerate(self.val_folds):
             if args is not None:
                 self.logger.info(f"{phase}: Hyperparameter exploration number {self.model_config_index + 1}")
-            self.logger.info(f"{phase}: Test Fold number {self.test_fold_index + 1}")
-            self.logger.info(f"{phase}: Train-Validation Fold number {train_val_index + 1}")
+            self.logger.info(f"{phase}: Train-Validation Fold number {val_index + 1}")
 
-            model = model_registry.get(
-                name=self.model_name,
-                params=model_config,
-                interactions=train_val_obj.train_set,
-                seed=self.config.random_seed,
-                sessions=train_val_obj.train_sessions,
-                side_info=train_val_obj.side_info
-            )
-
-            trainer = get_trainer(model)(
-                config=self.config,
-                model=model
-            )
+            model = build_model(self.model_class, model_config, val_fold, self.seed)
+            trainer = self._trainer(model)
 
             tic = time.perf_counter()
-            report = trainer.train(train_val_obj)
+            report = trainer.train(val_fold)
             toc = time.perf_counter()
 
             report["time"] = toc - tic
@@ -115,7 +143,7 @@ class ModelCoordinator(object):
         }
 
         if save_model:
-            payload["best_model"] = trainer.model
+            payload["trainer"] = trainer
 
         if objective["meta"]["target"] == "validation_metric":
             metric = objective["meta"]["metric"]
@@ -127,27 +155,17 @@ class ModelCoordinator(object):
         if trend:
             payload["trend"] = trend
 
-        # Every configuration gets its own run, a trial of a search as the single one of
-        # a model with fixed hyperparameters
-        wandb_logger.log_trial(
-            config=self.config,
-            model_name=self.model_name,
-            test_fold_index=self.test_fold_index,
-            trial_index=self.model_config_index,
-            hyperparams=args,
-            objective=objective["meta"],
-            payload=payload,
-        )
+        # Every configuration, a trial of a search as the single one of a model with
+        # fixed hyperparameters
+        if self.on_trial is not None:
+            self.on_trial(
+                trial_index=self.model_config_index,
+                hyperparams=args,
+                objective=objective["meta"],
+                payload=payload,
+            )
 
         return payload
-
-    # def _coerce_param(self, name, value):
-    #     annotations = getattr(self._model_class, "__annotations__", {})
-    #     ann = annotations.get(name)
-    #     if ann is int and isinstance(value, (float, np.floating)):
-    #         if float(value).is_integer():
-    #             return int(value)
-    #     return value
 
     def objective(self, args):
         """
@@ -159,38 +177,28 @@ class ModelCoordinator(object):
         return self.run(args)
 
     def single(self):
-        """
-        This function respect the signature, and the return format required for HyperOpt optimization
-        :param args: a Dictionary that contains the new hyper-parameter values that will be used in the current run
-        :return: it returns a Dictionary with loss, and status being required by HyperOpt,
-        and params, and results being required by the framework
-        """
+        """Train the fixed configuration of the model, as a single trial."""
         return self.run()
 
     def train(self, args):
-        phase = "Training"
-        self.logger.info(f"{phase}: Test Fold number {self.test_fold_index + 1}")
+        """Train the model with the hyperparameters `args` on the whole training set of
+        the test fold, without validation, and return its trainer."""
+        self.logger.info("Training on the test fold")
 
         model_config = self.model_config.model_copy(deep=True)
         self._apply_params(model_config, args)
 
-        model = model_registry.get(
-            name=self.model_name,
-            params=model_config,
-            interactions=self.main_data.train_set,
-            seed=self.config.random_seed,
-            sessions=self.main_data.train_sessions,
-            side_info=self.main_data.side_info
-        )
+        model = build_model(self.model_class, model_config, self.test_fold, self.seed)
+        trainer = self._trainer(model)
 
-        trainer = get_trainer(model)(
-            config=self.config,
-            model=model
-        )
+        trainer.train(self.test_fold, validate=False)
 
-        trainer.train(self.main_data, validate=False)
+        return trainer
 
-        return trainer.model
+    def _trainer(self, model):
+        """The trainer of `model`, evaluating with the evaluator of the search and
+        writing to its output folders."""
+        return get_trainer(model)(model, evaluator=self.evaluator, output_config=self.output_config)
 
     @classmethod
     def _apply_params(cls, config: BaseModel, params: dict):
@@ -352,27 +360,6 @@ class ModelCoordinator(object):
 
         return trend
 
-    # def _resolve_validation_target(self, model_config: RecommenderConfig):
-    #     cutoff_k = self.config.evaluation.cutoffs or [self.config.top_k]
-    #
-    #     first_metric = (
-    #         self.config.evaluation.simple_metrics[0]
-    #         if self.config.evaluation.simple_metrics else None
-    #     )
-    #
-    #     default_k = cutoff_k[0]
-    #
-    #     raw = model_config.meta.validation_metric
-    #
-    #     if raw is None:
-    #         return first_metric, default_k
-    #
-    #     parts = str(raw).split("@")
-    #     metric = parts[0]
-    #     k = int(parts[1]) if len(parts) > 1 else default_k
-    #
-    #     return metric, k
-
     def _compute_objective(self, val_results: dict, internal_losses: list, model_config: RecommenderConfig):
         target = model_config.meta.optimization_target
 
@@ -393,26 +380,15 @@ class ModelCoordinator(object):
             return {"loss": loss, "meta": meta}
 
         metric, k = split_metric(model_config.meta.validation_metric)
-
-        # metric_value = None
-        # if metric is not None and k in val_results:
+        metric = canonical_metric_name(metric)
         metric_value = val_results[k].get(metric)
 
-        if metric.upper() in MINIMIZED_METRICS:
+        if is_minimized(metric):
             loss = float(metric_value)
             direction = "minimize"
         else:
-            loss = float(-metric_value) #if metric_value is not None else np.inf
+            loss = float(-metric_value)
             direction = "maximize"
-
-        # if not np.isfinite(loss):
-        #     # Fallback to internal loss if validation metric is unavailable
-        #     loss = internal_loss if internal_loss is not None else np.inf
-        #     target = "internal_loss"
-        #     metric = None
-        #     k = None
-        #     direction = "minimize"
-        #     metric_value = loss if np.isfinite(loss) else None
 
         meta = {
             "target": target,

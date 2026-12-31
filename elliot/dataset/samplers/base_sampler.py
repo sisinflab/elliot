@@ -3,14 +3,13 @@ from __future__ import annotations
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 from abc import ABC, abstractmethod
 from itertools import chain
-from logging import LoggerAdapter
 import math
 import numpy as np
 import torch
 from scipy.sparse import csr_matrix
 from torch.utils.data import Sampler
 
-from elliot.utils import logging as elog
+from elliot.utils import logging
 from elliot.utils.enums import SamplerType, SessionStrategy
 
 
@@ -36,7 +35,6 @@ class AbstractSampler(Sampler[torch.Tensor], ABC):
         items (List[int], optional): Private item indices of the split.
         n_users (int): Total number of users. Defaults to 0.
         n_items (int): Total number of items. Defaults to 0.
-        logger (LoggerAdapter, optional): Logging instance.
         **kwargs (Any): Ignored; absorbs what `sampler_registry.get()` forwards.
     """
 
@@ -54,11 +52,10 @@ class AbstractSampler(Sampler[torch.Tensor], ABC):
         items: Optional[List[int]] = None,
         n_users: int = 0,
         n_items: int = 0,
-        logger: Optional[LoggerAdapter] = None,
         **kwargs: Any
     ):
         super().__init__()
-        self.logger = logger or elog.get_logger(self.__class__.__name__, seed=seed)
+        self.logger = logging.get_logger(self.__class__.__name__, seed=seed)
 
         self._users = users if users is not None else []
         self._nusers = n_users

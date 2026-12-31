@@ -39,6 +39,16 @@ def is_supported_metric(name: str) -> bool:
     return canonical_metric_name(name) is not None
 
 
+def is_accelerated(metric) -> bool:
+    """Whether a metric is computed on tensors here: one of Elliot's own metrics with
+    an accelerated implementation (never a user's metric, whatever its name)."""
+    return (
+        metric.name in _SUPPORTED_METRICS
+        and type(metric).__name__ == metric.name
+        and type(metric).__module__.startswith("elliot.evaluation.metrics.")
+    )
+
+
 def _resolve_device(requested: Optional[str] = None) -> torch.device:
     if requested:
         name = str(requested).strip().lower()

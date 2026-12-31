@@ -39,3 +39,21 @@ params_eval_protocol_fail = {
         {"target": ["all", "first"]}
     )
 }
+
+
+# Metrics
+
+params_metrics_fail = {
+    # (metric, its parameters)
+    "invalid_params": [
+        ("DSC", {"gamma": 2}),
+        ("DSC", {"beta": "high"}),
+        ("SRecall", {}),
+        ("ExtendedEPC", {"relevance": "graded"}),
+    ],
+    "invalid_metrics": [
+        "Missing",
+        {"metric": "Missing"},
+        {"metric": "DSC", "metric_0": "Missing"},
+    ]
+}

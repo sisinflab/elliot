@@ -6,6 +6,7 @@ from elliot.evaluation.protocol import EvalProtocol, prepare_protocols
 from elliot.namespace import build_namespace
 from elliot.utils.folder import path_joiner, check_path
 
+from tests import build_folds
 from tests.evaluation import params_eval_protocol_fail as p, eval_data_folder, eval_dataset_path, user_filter_path
 
 current_path = path_joiner(__file__)
@@ -37,9 +38,8 @@ def _load_data(protocol_dict={}, config_dict={}):
                     "test_ratio": 0.1
                 }
             },
-            "top_k": 10,
             "evaluation": {
-                "simple_metrics": ["nDCG"],
+                "metrics": ["nDCG"],
                 "protocol": protocol_dict
             },
             **config_dict
@@ -48,8 +48,8 @@ def _load_data(protocol_dict={}, config_dict={}):
 
     config = build_namespace(config_path=current_path, config_data=config_data)
 
-    loader = DataSetLoader(config=config)
-    val_data, main_data = loader.build()
+    loader = DataSetLoader.from_config(config)
+    val_data, main_data = build_folds(loader, config)
 
     prepare_protocols(config, val_data, main_data)
 

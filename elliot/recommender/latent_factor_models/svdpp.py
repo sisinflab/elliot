@@ -26,13 +26,13 @@ class SVDpp(TorchRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super(SVDpp, self).__init__(params, seed, interactions, *args, **kwargs)
+        super(SVDpp, self).__init__(model_config, seed, interactions, *args, **kwargs)
 
         # Row-sliceable (users x items) interaction matrix, for `_compute_user_representation`
         interact_coo = self._interactions.sparse_tensor.coalesce()

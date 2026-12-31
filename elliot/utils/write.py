@@ -1,5 +1,4 @@
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
-from logging import LoggerAdapter
 import json
 import torch
 import pandas as pd
@@ -7,7 +6,7 @@ from datetime import datetime
 
 from elliot.utils import model_file_name
 from elliot.utils.folder import bounded_file_name, check_dir, path_joiner
-from elliot.utils.logging import get_logger
+from elliot.utils import logging
 
 
 def _timestamp() -> str:
@@ -27,8 +26,8 @@ class Writer:
         logger (LoggerAdapter): A logging instance.
     """
 
-    def __init__(self, logger: LoggerAdapter = get_logger("__main__")):
-        self.logger = logger
+    def __init__(self):
+        self.logger = logging.get_logger(self.__class__.__name__)
 
     def write_tabular(
         self,

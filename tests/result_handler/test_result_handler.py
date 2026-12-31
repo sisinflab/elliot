@@ -1,19 +1,18 @@
+import json
+
 import pytest
 import pandas as pd
 from types import SimpleNamespace
 
-from elliot.namespace import ResultsConfig
+from elliot.evaluation import Evaluator
+from elliot.hyperoptimization import RunOutcome
 from elliot.result_handler import ResultHandler
 from elliot.result_handler.result_utils import aggregate_val_folds_results
 
 
-def get_handler(output, **results):
-    config = SimpleNamespace(
-        results=ResultsConfig(**results),
-        path_output_rec_performance=str(output),
-        evaluation=SimpleNamespace(paired_ttest=False, wilcoxon_test=False, relevance_threshold=0)
-    )
-    return ResultHandler(config)
+def get_handler(output, paired_ttest=False, **results):
+    evaluator = Evaluator(metrics=["nDCG", "Recall"], cutoffs=[10, 20], paired_ttest=paired_ttest)
+    return ResultHandler({"performance": str(output)}, evaluator, results)
 
 
 def entry(name, value, variants=None):
@@ -80,7 +79,7 @@ class TestResultHandler:
 
     @pytest.mark.parametrize("losses,expected", [
         ([-0.2, -0.4, -0.3], 1),
-        # Folds without a loss (e.g. a ProxyRecommender): the first one
+        # Folds without a loss (e.g. restored weights): the first one
         ([None, None], 0)
     ])
     def test_add_model_best_fold(self, tmp_path, losses, expected):
@@ -104,6 +103,49 @@ class TestResultHandler:
         assert handler.trials == {"ItemKNN": fold_trials[1]}
         assert handler.results["ItemKNN"]["test_mean_results"][10]["nDCG"] == pytest.approx(0.3)
         assert handler.results["ItemKNN"]["test_std_results"][10]["nDCG"] == pytest.approx(0.1)
+
+    @pytest.mark.parametrize("folds,tested", [(1, True), (2, False)])
+    def test_statistical_tests_on_a_single_fold(self, tmp_path, monkeypatch, folds, tested):
+        handler = get_handler(
+            tmp_path, paired_ttest=True, save_statistical=True, save_performance=False, save_times=False,
+            save_best_models=False, save_trials=False, save_fold_stats=False
+        )
+        saved = []
+        monkeypatch.setattr(handler, "save_statistical_results", lambda test, output: saved.append(test))
+        handler.add_model("ItemKNN", [{**entry("ItemKNN", 0.1), "loss": -0.1}] * folds)
+
+        handler.save_outputs()
+
+        # The per-user results of the folds are not paired: no test across folds
+        assert bool(saved) == tested
+
+
+    @pytest.mark.parametrize("searched", [False, True])
+    def test_add_outcome(self, tmp_path, searched):
+        handler = get_handler(tmp_path)
+        trials = [{"params": {"neighborhood": 3}, "loss": -0.1}]
+        outcome = RunOutcome(
+            trainer=None, best_params={}, results={"name": "ItemKNN", "params": {"neighborhood": 3}, "loss": -0.1},
+            trials=SimpleNamespace(results=trials) if searched else None, all_trial_results=trials if searched else []
+        )
+
+        handler.add_outcome("ItemKNN", outcome, {**entry("ItemKNN", 0.4), "params": {"neighborhood": 3}})
+
+        # The outcome of the training with the report of the test, and the trials of a search
+        assert handler.results["ItemKNN"]["loss"] == -0.1
+        assert handler.results["ItemKNN"]["test_results"][10]["nDCG"] == 0.4
+        assert handler.trials == ({"ItemKNN": trials} if searched else {})
+
+    def test_best_models_default_metric(self, tmp_path):
+        handler = get_handler(tmp_path)
+        handler.add_oneshot_recommender(**entry("ItemKNN", 0.4), params={"neighborhood": 3})
+
+        handler.save_outputs()
+
+        # The default metric of the evaluator: its first metric at its first cutoff
+        best_models = json.loads(next(tmp_path.glob("bestmodelparams*")).read_text())
+        assert best_models[0]["default_validation_metric"] == "nDCG"
+        assert best_models[0]["default_validation_cutoff"] == 10
 
 
 class TestAggregateValFoldsResults:

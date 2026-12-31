@@ -48,13 +48,13 @@ class GeneralizedMF(TorchRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, *args, **kwargs)
 
         self.user_mf_embedding = nn.Embedding(self._num_users, self.factors, dtype=torch.float32)
         self.item_mf_embedding = nn.Embedding(self._num_items, self.factors, dtype=torch.float32)

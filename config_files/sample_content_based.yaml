@@ -14,10 +14,9 @@ experiment:
     test_splitting:
       strategy: random_subsampling
       test_ratio: 0.2
-  top_k: 10
   evaluation:
     cutoffs: [10]
-    simple_metrics: [nDCG, HR, Precision, Recall]
+    metrics: [nDCG, HR, Precision, Recall]
     protocol:
       target: all  # all | first | last | random | successive: all but `all` need a temporal splitting
       mask_seen: True  # Exclude the items seen in training from the rankings

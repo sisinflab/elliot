@@ -6,17 +6,17 @@ import torch
 import numpy as np
 from collections.abc import Sized
 from functools import cached_property
-from typing import Callable, TYPE_CHECKING
-from tqdm import tqdm
+from typing import Callable, Optional, Tuple, Union, TYPE_CHECKING
 
-from elliot.namespace import RecommenderConfig, ExperimentConfig, split_metric, MINIMIZED_METRICS
+from elliot.namespace import RecommenderConfig, OutputConfig, as_config, split_metric
 from elliot.dataset import DataSet
-from elliot.evaluation.evaluator import Evaluator
-from elliot.evaluation.protocol import collect
+from elliot.evaluation import Evaluator, default_evaluator, score_model
+from elliot.evaluation.metrics import is_minimized
 from elliot.hyperoptimization.early_stopping import EarlyStopping
+from elliot.result_handler import evaluation_report
 from elliot.utils.read import Reader
 from elliot.utils.write import Writer
-from elliot.utils import logging, model_file_name, paused_gc, require_memory
+from elliot.utils import logging, require_memory
 
 if TYPE_CHECKING:
     from elliot.recommender import AbstractRecommender
@@ -27,7 +27,20 @@ class Trainer:
     to the framework: a model only provides the steps its type asks for.
 
     This one trains `ModelType.ITERATIVE` models (numpy), which update themselves in
-    `train_step` at every batch; the trainers of the other types derive from it."""
+    `train_step` at every batch; the trainers of the other types derive from it.
+
+    It receives only what it uses, so it can be built without an experiment:
+    `get_trainer(model)(model, evaluator)`.
+
+    Args:
+        model (AbstractRecommender): The model to train, its hyperparameters (epochs,
+            batch size, validation, early stopping, savings) in `model.model_config`.
+        evaluator (Evaluator, optional): Computes the metrics of every evaluation.
+            Defaults to nDCG at the model's validation cutoff, or at 10.
+        output_config (OutputConfig | dict, optional): The folders the model's outputs (`meta.save_recs`,
+            `meta.save_weights`, `meta.save_pretrained`) are written to; needed only
+            by a model saving some.
+    """
 
     model_config: RecommenderConfig
     model: "AbstractRecommender"
@@ -38,41 +51,44 @@ class Trainer:
 
     def __init__(
         self,
-        config: ExperimentConfig,
         model: "AbstractRecommender",
+        evaluator: Optional[Evaluator] = None,
+        output_config: Optional[Union[OutputConfig, dict]] = None,
         *args,
         **kwargs
     ):
-        """
-        This class represents a recommender model. You can load a pretrained model
-        by specifying its checkpoint path and use it for training/testing purposes.
-
-        Args:
-            data: data loader object
-            params: dictionary with all parameters
-        """
-        self.config = config
         self.model_config = model.model_config
         self.model = model
+        self.output_config = as_config(OutputConfig, output_config) if output_config is not None else None
 
         # Logger
         self.logger = logging.get_logger_model(self.model.name)
         self.model.logger = self.logger
 
-        self.reader = Reader(self.logger)
-        self.writer = Writer(self.logger)
+        self.reader = Reader()
+        self.writer = Writer()
 
-        # Validation metric
-        self._val_metric, self._val_k = split_metric(self.model_config.meta.validation_metric)
+        # Evaluator, and the validation metric: the evaluator's first one, if not named
+        meta = self.model_config.meta
+        self.evaluator = evaluator if evaluator is not None else default_evaluator(model)
+        if not meta.validation_metric:
+            meta.validation_metric = self.evaluator.default_metric
+        self._val_metric, self._val_k = self._resolve_validation_metric(meta.validation_metric)
+        meta.validation_metric = f"{self._val_metric}@{self._val_k}"
+        self._minimize = is_minimized(self._val_metric)
 
         if self.model_config.epochs < self.model_config.meta.validation_rate:
             raise ValueError(f"The first validation epoch ({self.model_config.meta.validation_rate}) "
                              f"is later than the overall number of epochs ({self.model_config.epochs}).")
 
-        meta = self.model_config.meta
         if (meta.save_pretrained or meta.load_pretrained is not None) and not self.pretrains:
             raise ValueError(f"{self.model.name} has no pretraining: `save_pretrained` and "
                              f"`load_pretrained` only apply to models with one (e.g. AMF, IRGAN).")
+
+        saved = [flag for flag in ("save_recs", "save_weights", "save_pretrained") if getattr(meta, flag)]
+        if saved and output_config is None:
+            raise ValueError(f"{self.model.name} saves its outputs ({', '.join(saved)}): "
+                             f"give the trainer the folders to write them to (`output_config`).")
 
         # Evaluation batch size, set here since it is part of the name
         if self.model_config.eval_batch_size is None:
@@ -81,34 +97,30 @@ class Trainer:
         # Early stopping
         self._early_stopping = EarlyStopping(self.model_config.early_stopping)
 
-        # Evaluator
-        self.evaluator = Evaluator(self.config, self.model_config)
-
         # Set seed
-        np.random.seed(self.config.random_seed)
-        random.seed(self.config.random_seed)
+        np.random.seed(self.model.seed)
+        random.seed(self.model.seed)
+
+    def _resolve_validation_metric(self, validation_metric: str) -> Tuple[str, int]:
+        """The validation metric as the evaluator names it in its results (any case),
+        and its cutoff (the evaluator's first if not given).
+
+        Raises:
+            ValueError: If the evaluator does not compute it, at that cutoff.
+        """
+        name, k = split_metric(validation_metric)
+        k = k or self.evaluator.cutoffs[0]
+        names = {metric_name.lower(): metric_name for metric_name in self.evaluator.metric_names}
+        if name.lower() not in names or k not in self.evaluator.cutoffs:
+            raise ValueError(
+                f"The validation metric of {self.model.name}, {validation_metric}, is not computed "
+                f"by its evaluator (metrics {self.evaluator.metric_names}, cutoffs {self.evaluator.cutoffs})."
+            )
+        return names[name.lower()], k
 
     @property
     def name(self):
-        return self.model.name + f"_{self.get_base_params_shortcut()}" + self.model.name_param
-
-    def get_base_params_shortcut(self):
-        return "_".join([
-            str(k) + "=" + str(v).replace(".", "$") 
-            for k, v in dict({
-                "seed": self.config.random_seed,
-                "epochs": self.model_config.epochs,
-                "batch_size": self.model_config.batch_size,
-                "eval_batch_size": self.model_config.eval_batch_size
-            }).items()
-        ])
-
-    # def get_model_params_shortcut(self):
-    #     return "_".join(
-    #         [str(p[2])+"="+ str(p[5](getattr(self._model, p[0]))
-    #                             if p[5] else getattr(self._model, p[0])).replace(".", "$")
-    #          for p in self._model.params_list]
-    #     )
+        return self.model.run_name
 
     def _init_train(self, disable_early_stopping=False):
         self._best_metric_value = 0
@@ -126,9 +138,6 @@ class Trainer:
     def train(self, dataset: DataSet, validate=True):
         self._init_train(disable_early_stopping=not validate)
         evaluation_set = "val"
-
-        if self.model_config.meta.restore:
-            return self.restore_weights(dataset, evaluation_set)
 
         self.logger.info(
             "Loaded training dataset",
@@ -163,6 +172,10 @@ class Trainer:
                 self.evaluate(dataset, it, evaluation_set)
 
         if not validate:
+            # Retrained on the test fold (its validation folds train on part of it): the
+            # model tested, whose weights are those to restore
+            if self.model_config.meta.save_weights:
+                self._save_weights()
             return {}
 
         best = self.get_best_arg()
@@ -177,25 +190,9 @@ class Trainer:
         return self.get_report(self._val_results[best], evaluation_set, self._val_variant_results[best])
 
     def evaluate(self, dataset: DataSet, it=None, evaluation_set="test"):
-        dataloader = dataset.protocol.get_eval_dataloader(
-            batch_size=self.model_config.eval_batch_size,
-            session_strategy=self.model_config.meta.session_strategy
+        result_dict, variant_results = score_model(
+            self.model, dataset, self.evaluator, self.output_config, evaluation_set, it
         )
-        collected, result_dict = self._score(dataset, dataloader, evaluation_set)
-        variant_results = self._evaluate_variants(dataset, dataloader, evaluation_set)
-
-        if self.model_config.meta.save_recs:
-            self.logger.info(f"Writing recommendations at: {self.config.path_output_rec_result}")
-            self.writer.write_recommendations(
-                recommendations=collected.recs,
-                save_folder=self.config.path_output_rec_result,
-                model_name=self.name,
-                it=it,
-                header=self.model_config.meta.rec_writer.header,
-                columns=self.model_config.meta.rec_writer.columns,
-                sep=self.model_config.meta.rec_writer.sep,
-                ext=self.model_config.meta.rec_writer.ext
-            )
 
         if it is not None:
             self._val_results.append(result_dict)
@@ -204,7 +201,7 @@ class Trainer:
             epoch_number = it + 1
 
             val_metric = result_dict[self._val_k]["val_results"][self._val_metric]
-            if self._val_metric.upper() in MINIMIZED_METRICS:
+            if self._minimize:
                 val_loss = float(val_metric)
             else:
                 val_loss = 1.0 - float(val_metric)
@@ -237,60 +234,21 @@ class Trainer:
                     self._save_best_state()
 
                 if self.model_config.meta.save_weights:
-                    self.writer.write_model(
-                        obj=self.model.get_model_state(),
-                        save_folder=self.config.path_output_rec_weight,
-                        model_name=self.name,
-                        ext=self.model_config.meta.model_writer.ext
-                    )
+                    self._save_weights()
 
             return {}
 
         return self.get_report(result_dict, evaluation_set, variant_results)
 
-    def _score(self, dataset: DataSet, dataloader, evaluation_set):
-        """Score the model on the rows of an eval dataloader.
-
-        Args:
-            dataset (DataSet): The evaluated fold.
-            dataloader: The eval dataloader of the fold.
-            evaluation_set (str): "val" or "test".
-
-        Returns:
-            Tuple[CollectedRecs, dict]: The recommendations and their results, by cutoff.
-        """
-        # Recs, ground truth and metric inputs are millions of small objects: pause the
-        # cyclic GC while building them, or its full collections dominate eval time
-        with paused_gc():
-            k = self.evaluator.get_needed_recommendations()
-            collected = collect(self.model, dataloader, dataset.protocol, k)
-            results = self.evaluator.eval(collected, dataset, evaluation_set)
-            return collected, results
-
-    def _evaluate_variants(self, dataset: DataSet, dataloader, evaluation_set):
-        """Evaluate the variants of the model (`AbstractRecommender.eval_variants`) on
-        the eval rows the model was just evaluated on.
-
-        Args:
-            dataset (DataSet): The evaluated fold.
-            dataloader: The eval dataloader the model was evaluated on.
-            evaluation_set (str): "val" or "test".
-
-        Returns:
-            dict: The results of every variant, by name and cutoff (`{label: {k:
-                {metric: value}}}`); empty if the model has none.
-        """
-        results_key = f"{evaluation_set}_results"
-        variant_results = {}
-        for label in self.model.eval_variants():
-            self.model.set_eval_variant(label)
-            try:
-                _, result_dict = self._score(dataset, dataloader, evaluation_set)
-            finally:
-                # The model scores as itself again, whatever happened
-                self.model.set_eval_variant(None)
-            variant_results[label] = {k: r[results_key] for k, r in result_dict.items()}
-        return variant_results
+    def _save_weights(self, prefix: str = "best-weights"):
+        """Write the model's checkpoint (`AbstractRecommender.checkpoint`) to the weights folder."""
+        self.writer.write_model(
+            obj=self.model.checkpoint(),
+            save_folder=self.output_config.weights,
+            model_name=self.name,
+            ext=self.model_config.meta.model_writer.ext,
+            prefix=prefix
+        )
 
     def _save_best_state(self):
         """Keep a copy of the current weights of the model, its `get_model_state()`."""
@@ -305,21 +263,6 @@ class Trainer:
         """Give the model back the weights kept by `_save_best_state`."""
         self.model.set_model_state(self._best_state)
 
-    def restore_weights(self, dataset, evaluation_set):
-        try:
-            folder = self.config.path_output_rec_weight
-            name = model_file_name(self.name)
-            ext = self.model_config.meta.model_reader.ext
-            path = self.reader.find_file(folder, name, ext=ext)
-            if not path:
-                raise FileNotFoundError(f"Model file '{name}' not found in folder '{folder}'")
-
-            weights = self.reader.read_model(path=path, ext=ext)
-            self.model.set_model_state(weights)
-            return self.evaluate(dataset, evaluation_set=evaluation_set)
-        except Exception as ex:
-            raise Exception(f"Error in model restoring operation! {ex}")
-
     def get_loss(self):
         # Training loss of the best checkpoint (the minimum one when optimizing the internal loss)
         best = self.get_best_arg()
@@ -329,13 +272,13 @@ class Trainer:
         return self.model_config.model_dump()
 
     def get_best_arg(self):
-        # Nothing to rank when no training/validation happened (e.g. restored weights)
+        # Nothing to rank when no training/validation happened
         if self.model_config.meta.optimize_internal_loss:
             return int(np.argmin(self._losses)) if self._losses else None
         if not self._val_results:
             return None
         values = [r[self._val_k]["val_results"][self._val_metric] for r in self._val_results]
-        if self._val_metric.upper() in MINIMIZED_METRICS:
+        if self._minimize:
             return int(np.argmin(values))
         return int(np.argmax(values))
 
@@ -346,25 +289,13 @@ class Trainer:
             results (dict): The results of the evaluation, by cutoff.
             evaluation_set (str): "val" or "test".
             variant_results (dict, optional): The results of the variants of the model
-                in the same evaluation (`_evaluate_variants`); reported, under
+                in the same evaluation (`Evaluator.score_variants`); reported, under
                 `<evaluation_set>_variant_results`, only if any.
 
         Returns:
             dict: The report.
         """
-        report = {
-            "name": self.name,
-            "params": self.get_params(),
-            f"{evaluation_set}_results": {
-                k: result_dict[f"{evaluation_set}_results"] for k, result_dict in results.items()
-            },
-            f"{evaluation_set}_statistical_results": {
-                k: result_dict[f"{evaluation_set}_statistical_results"] for k, result_dict in results.items()
-            }
-        }
-        if variant_results:
-            report[f"{evaluation_set}_variant_results"] = variant_results
-        return report
+        return evaluation_report(self.name, self.get_params(), results, evaluation_set, variant_results)
 
     def iterate(self):
         for iteration in range(self.model_config.epochs):
@@ -405,10 +336,10 @@ class Trainer:
         # Dataloaders without a length (e.g. a generator yielding a single
         # full-epoch step) get no progress bar
         sized = isinstance(dataloader, Sized)
-        progress_bar = tqdm(
+        progress_bar = logging.progress(
             total=len(dataloader) if sized else None,
             desc=desc or f"Epoch {it + 1}/{self.model_config.epochs}",
-            disable=not (sized and self.model_config.meta.verbose)
+            disable=not sized
         )
 
         total_loss, batches = 0.0, 0
@@ -440,8 +371,8 @@ class TraditionalTrainer(Trainer):
     once checked that the memory the model estimates (`estimate_bytes()`, if any)
     fits in the memory budget."""
 
-    def __init__(self, config, model, *args, **kwargs):
-        super().__init__(config, model, *args, **kwargs)
+    def __init__(self, model, *args, **kwargs):
+        super().__init__(model, *args, **kwargs)
         self.model_config.epochs = 1
 
     def _train_epoch(self, *args, **kwargs):
@@ -462,11 +393,11 @@ class GradientTrainer(Trainer):
     `manual_optimization` and optimizes itself; it steps `model.scheduler`, if set,
     after every epoch."""
 
-    def __init__(self, config, model, *args, **kwargs):
-        super().__init__(config, model, *args, **kwargs)
+    def __init__(self, model, *args, **kwargs):
+        super().__init__(model, *args, **kwargs)
         # A model optimizing itself has no optimizer to step
         self.optimizer = None if self.model.manual_optimization else self.model.optimizer
-        torch.manual_seed(self.config.random_seed)
+        torch.manual_seed(self.model.seed)
 
     @property
     def _steps(self):
@@ -510,11 +441,10 @@ class PhasedTrainer(GradientTrainer):
     """Base of the trainers of torch models pretrained before their training: first
     the phases of the pretraining (`_pretrain_phases`, declared by each subclass), in
     order and without validation, then `epochs` epochs on `_steps`, as
-    `GradientTrainer`. Model selection and early stopping only consider the latter;
-    restored weights skip the pretraining.
+    `GradientTrainer`. Model selection and early stopping only consider the latter.
 
     The weights of the pretrained model are saved with `meta.save_pretrained`
-    (`pretrained-weights-<name>` in `path_output_rec_weight`); `meta.load_pretrained`
+    (`pretrained-weights-<name>` in the weights folder); `meta.load_pretrained`
     loads such weights in place of the pretraining, the optimizers' state included,
     so that the training starts as it would right after the pretraining.
     """
@@ -532,22 +462,14 @@ class PhasedTrainer(GradientTrainer):
         meta = self.model_config.meta
 
         if meta.load_pretrained is not None:
-            self.model.set_model_state(
-                self.reader.read_model(
-                    path=meta.load_pretrained,
-                    ext=meta.model_reader.ext
-                )
+            self.model.load_checkpoint(
+                self.reader.read_model(path=meta.load_pretrained, ext=meta.model_reader.ext),
+                source=meta.load_pretrained
             )
-        elif not meta.restore:
+        else:
             self._pretrain()
             if meta.save_pretrained:
-                self.writer.write_model(
-                    obj=self.model.get_model_state(),
-                    save_folder=self.config.path_output_rec_weight,
-                    model_name=self.name,
-                    ext=meta.model_writer.ext,
-                    prefix="pretrained-weights"
-                )
+                self._save_weights(prefix="pretrained-weights")
 
         return super().train(dataset, validate)
 

@@ -238,13 +238,13 @@ class KGIN(KnowledgeAwareMixin, GraphMixin, TorchRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super(KGIN, self).__init__(params, seed, interactions, *args, **kwargs)
+        super(KGIN, self).__init__(model_config, seed, interactions, *args, **kwargs)
 
         # Relation-id 0 is reserved here for the "interacts" relation,
         # so GraphConv can size its per-relation weight to exclude it

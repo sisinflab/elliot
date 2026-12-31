@@ -93,10 +93,10 @@ from .engine import HyperOptEngine, TuningResult
 from .model_coordinator import ModelCoordinator
 from .runner import (
     RunOutcome,
-    run_hyperopt,
-    run_single,
-    run_proxy,
-    run_fold,
-    run_evaluation,
-    requires_hyperopt
+    train,
+    tune,
+    evaluate,
+    run_restore,
+    run_fold
 )
+from elliot.namespace import requires_hyperopt

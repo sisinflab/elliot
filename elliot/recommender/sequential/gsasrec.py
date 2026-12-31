@@ -76,14 +76,14 @@ class gSASRec(SequentialRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         sessions: Sessions,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, sessions, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, sessions, *args, **kwargs)
 
         # Embeddings
         # Item ids [0, n_items) are real items; n_items is the padding token

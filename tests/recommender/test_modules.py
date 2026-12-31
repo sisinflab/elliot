@@ -63,14 +63,6 @@ def set_budget(monkeypatch, budget):
 
 class TestSimilarity:
 
-    @pytest.mark.parametrize("similarity", similarities)
-    @pytest.mark.parametrize("num_neighbors", [-1, 3])
-    def test_excludes_self_similarity(self, similarity, num_neighbors):
-        sim = compute(X, similarity=similarity, num_neighbors=num_neighbors)
-
-        assert sim.shape == (20, 20)
-        assert (np.diag(sim) == 0).all()
-
     @pytest.mark.parametrize("similarity", ["cosine", "euclidean"])
     @pytest.mark.parametrize("num_neighbors", [1, 5])
     def test_keeps_top_k_neighbors(self, similarity, num_neighbors):
@@ -141,6 +133,10 @@ class TestSimilarity:
         blocks = backend.compute_similarity().toarray()
 
         assert np.allclose(blocks, single)
+        # A row is never its own neighbor
+        if candidates is None:
+            assert single.shape == (20, 20)
+            assert (np.diag(single) == 0).all()
 
     @pytest.mark.parametrize("similarity", ["cosine", "asym", "dot", "jaccard", "dice", "tversky", "rp3beta"])
     def test_rows_without_entries_have_no_similarities(self, similarity):
@@ -282,10 +278,10 @@ class TestSimilarity:
         assert np.allclose(sim.sum(axis=1)[sums.ravel() > 0], 1)
 
     @pytest.mark.parametrize("left", [X, X_sparse[:, :8], sp.csr_matrix((0, 8), dtype=np.float32)])
-    def test_matches_product(self, left):
+    def test_sparse_dot_matches_product(self, left):
         assert np.allclose(Similarity.sparse_dot(left, Y.T), (left @ Y.T).toarray())
 
-    def test_splits_rows_among_threads(self):
+    def test_sparse_dot_splits_rows_among_threads(self):
         right = sp.random(8, 3000, density=0.3, format="csr", dtype=np.float32, random_state=3)
         product = Similarity.sparse_dot(X_sparse[:, :8], right)
 

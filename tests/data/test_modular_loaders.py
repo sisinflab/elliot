@@ -1,7 +1,7 @@
 import pytest
 import numpy as np
 
-from elliot.dataset import DataSetLoader
+from elliot.dataset import DataSetLoader, Splitter
 from elliot.namespace import build_namespace
 from elliot.utils.enums import Materialization
 from elliot.utils.folder import path_joiner
@@ -9,6 +9,8 @@ from elliot.utils.folder import path_joiner
 from tests.data import data_folder, dataset_path
 
 current_path = path_joiner(__file__)
+
+_splitting = {"test_splitting": {"strategy": "random_subsampling", "test_ratio": 0.2}}
 
 
 def get_loader(side_information, dataset_file=None, models=None):
@@ -21,22 +23,18 @@ def get_loader(side_information, dataset_file=None, models=None):
                 "reader": {"header": True},
                 "side_information": side_information,
             },
-            "splitting": {
-                "test_splitting": {
-                    "strategy": "random_subsampling",
-                    "test_ratio": 0.2
-                }
-            },
             "models": models or {}
         }
     }
     config = build_namespace(config_path=current_path, config_data=config_data)
-    return DataSetLoader(config=config)
+    loader = DataSetLoader.from_config(config)
+    loader.expect_models(config.models)
+    return loader
 
 def load_data(side_information, before_first_load=None):
     name = side_information["dataloader"]
     loader = get_loader(side_information)
-    _, main_data = loader.build()
+    _, main_data = loader.build(Splitter(loader.dataframe, _splitting).process_splitting())
     fold = main_data[0]
 
     if before_first_load is not None:
@@ -95,14 +93,13 @@ class TestItemAttributes:
             "3": {"decade:1980s"},
         }
 
-
     def test_released_after_its_last_model(self):
         config = {
             "dataloader": "ItemAttributes",
             "attribute_file": path_joiner(self.data_path, "attributes.tsv"),
         }
         loader = get_loader(config, models={"ItemKNN": {}, "AttributeItemKNN": {}, "VSM": {}})
-        _, main_data = loader.build()
+        _, main_data = loader.build(Splitter(loader.dataframe, _splitting).process_splitting())
         main_data[0].side_info.get("ItemAttributes")
         payloads = loader.side_information._payloads
 
@@ -145,7 +142,7 @@ class TestPairwiseLoaders:
             "dataloader": name,
             field_name: path_joiner(self.data_path, "sentiment.json"),
         }
-        
+
         loader = get_loader(config)
         payload = loader.side_information[name].load()[key_name]
         dense = payload.to_dense()
@@ -223,17 +220,7 @@ class TestKGTriples:
         assert len(payload.heads) > 100
         assert payload.item_entity_map
         assert set(payload.item_entity_map.keys()) <= kg_completion.items
-
-    def test_id2entity_is_still_valued_by_the_raw_kg_id(self):
-        config = {
-            "dataloader": "KGTriples",
-            "kg_train": path_joiner(self.data_path, "kg_train_direct.txt"),
-            "item_mapping": path_joiner(self.data_path, "item_mapping.tsv"),
-        }
-
-        loader = get_loader(config)
-        payload = loader.side_information["KGTriples"].load()["kg_triples"]
-
+        # Entities and relations keep the raw KG ids
         assert all(str(raw_id).startswith("f") for raw_id in payload.id2entity.values())
         assert all(str(raw_id).startswith("rel") for raw_id in payload.id2relation.values())
 
@@ -310,19 +297,6 @@ class TestKGTriples:
         assert item_ids == set(range(len(item_ids)))
         assert other_ids and max(item_ids) < min(other_ids)
 
-    def test_defaults_to_memory_materialization(self):
-        config = {
-            "dataloader": "KGTriples",
-            "kg_train": path_joiner(self.data_path, "kg_train_remapped.tsv"),
-            "item_mapping": path_joiner(self.data_path, "item_mapping.tsv"),
-            "entity_mapping": path_joiner(self.data_path, "entity_mapping.tsv"),
-        }
-
-        loader = get_loader(config)
-
-        assert loader.side_information["KGTriples"].materialization == Materialization.MEMORY
-
-
 class TestInteractionsTextualAttributes:
     data_path = path_joiner(data_folder, "interactions_textual")
 
@@ -339,20 +313,6 @@ class TestInteractionsTextualAttributes:
         assert len(payload.row_ids) > 0
         assert payload.to_dense().shape[1] == 8
 
-    def test_materialization_memory_override_returns_dense_payload(self):
-        config = {
-            "dataloader": "InteractionsTextualAttributes",
-            "interaction_features": path_joiner(self.data_path, "features.npy"),
-            "interaction_ids": path_joiner(self.data_path, "interactions.tsv"),
-        }
-        before_first_load = lambda loader: setattr(loader, "materialization", Materialization.MEMORY)
-    
-        payloads, _, _ = load_data(config, before_first_load)
-
-        payload = payloads["interaction_features"]
-        assert payload.row_loader is None
-        assert payload.dense is not None
-
 
 class TestTextualAttribute:
     data_path = path_joiner(data_folder, "textual_attribute")
@@ -367,19 +327,6 @@ class TestTextualAttribute:
         dense = payloads["item_features"].to_dense()
 
         assert dense.shape == (fold.train_set.dims[1], 8)
-
-    def test_materialization_memory_override_returns_dense_payload(self):
-        config = {
-            "dataloader": "TextualAttribute",
-            "textual_features": path_joiner(self.data_path, "features.npy"),
-        }
-        before_first_load=lambda loader: setattr(loader, "materialization", Materialization.MEMORY)
-
-        payloads, _, _ = load_data(config, before_first_load)
-
-        payload = payloads["item_features"]
-        assert payload.row_loader is None
-        assert payload.dense is not None
 
 
 class TestVisualAttributes:
@@ -397,19 +344,6 @@ class TestVisualAttributes:
         assert payload.dense is None
         assert payload.row_loader is not None
         assert payload.to_dense().shape == (fold.train_set.dims[1], 16)
-
-    def test_materialization_memory_override_returns_dense_payload(self):
-        config = {
-            "dataloader": "VisualAttributes",
-            "visual_features": path_joiner(self.data_path, "features.npy"),
-        }
-        before_first_load=lambda loader: setattr(loader, "materialization", Materialization.MEMORY)
-
-        payloads, _, _ = load_data(config, before_first_load)
-
-        payload = payloads["visual_features"]
-        assert payload.row_loader is None
-        assert payload.dense is not None
 
     def test_keeps_only_the_items_with_every_configured_feature(self):
         config = {
@@ -465,6 +399,33 @@ class TestWordsTextualAttributes:
         assert len(payloads["tokens"].tokens) == len(words.users | words.items)
         padded, _ = payloads["tokens"].to_padded_ids(max_len=3)
         assert padded.shape[0] == len(words.users | words.items)
+
+
+class TestMaterialization:
+
+    @pytest.mark.parametrize("config,key", [
+        ({
+            "dataloader": "InteractionsTextualAttributes",
+            "interaction_features": path_joiner(data_folder, "interactions_textual", "features.npy"),
+            "interaction_ids": path_joiner(data_folder, "interactions_textual", "interactions.tsv"),
+        }, "interaction_features"),
+        ({
+            "dataloader": "TextualAttribute",
+            "textual_features": path_joiner(data_folder, "textual_attribute", "features.npy"),
+        }, "item_features"),
+        ({
+            "dataloader": "VisualAttributes",
+            "visual_features": path_joiner(data_folder, "visual_attributes", "features.npy"),
+        }, "visual_features"),
+    ])
+    def test_memory_override_returns_dense_payload(self, config, key):
+        before_first_load = lambda loader: setattr(loader, "materialization", Materialization.MEMORY)
+
+        payloads, _, _ = load_data(config, before_first_load)
+
+        payload = payloads[key]
+        assert payload.row_loader is None
+        assert payload.dense is not None
 
 
 class TestCrossLoaderIntersection:

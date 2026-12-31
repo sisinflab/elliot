@@ -40,6 +40,7 @@ in control of the framework.
    guide/introduction
    guide/install
    guide/quick_start
+   guide/library
    Release Notes <https://github.com/sisinflab/elliot/releases>
 
 .. toctree::
@@ -72,7 +73,7 @@ in control of the framework.
 
    guide/metrics_intro
    guide/metrics_summary
-   guide/proxy_model
+   guide/external_recs
 
 .. toctree::
    :maxdepth: 1

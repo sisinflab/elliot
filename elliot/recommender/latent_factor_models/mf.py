@@ -49,13 +49,13 @@ class MF(TorchRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         *args,
         **kwargs
     ):
-        super(MF, self).__init__(params, seed, interactions, *args, **kwargs)
+        super(MF, self).__init__(model_config, seed, interactions, *args, **kwargs)
 
         # Embeddings
         self.user_mf_embedding = nn.Embedding(self._num_users, self.factors, dtype=torch.float32)

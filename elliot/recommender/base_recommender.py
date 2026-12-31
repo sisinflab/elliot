@@ -1,6 +1,5 @@
-from typing import Callable, List, Tuple, Optional, Union, Any, no_type_check
+from typing import Callable, Dict, List, Tuple, Optional, Union, Any, no_type_check
 import random
-import logging as pylog
 import numpy as np
 import scipy.sparse as sp
 import torch
@@ -12,7 +11,7 @@ from abc import ABC, abstractmethod
 from elliot.dataset import FoldSideInfo, Interactions, Sessions
 from elliot.dataset.modular_loaders.formats import EmbeddingPayload
 from elliot.dataset.samplers import CombinedDataLoader
-from elliot.namespace import RecommenderConfig
+from elliot.namespace import RecommenderConfig, recommender_config_class, requires_hyperopt
 from elliot.recommender.init import zeros_init
 from elliot.recommender.layers import SparseAdjacency
 from elliot.recommender.modules import LazyRows
@@ -32,13 +31,37 @@ class AbstractRecommender(ABC):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: Union[RecommenderConfig, dict],
         seed: int,
         interactions: Interactions,
         side_info: Optional[FoldSideInfo] = None,
         *args,
         **kwargs
     ):
+        """Build the model on the training interactions of a fold.
+
+        Args:
+            model_config (RecommenderConfig | dict): The hyperparameters, as the model's
+                configuration (`recommender_config_class`) or as a dict of its fields,
+                validated into one (so a model can be built by hand as from a
+                configuration file).
+            seed (int): The random seed.
+            interactions (Interactions): The training interactions.
+            side_info (FoldSideInfo, optional): The side information of the fold, for
+                the models declaring `loaders`.
+
+        Raises:
+            ValueError: If a hyperparameter is a search space (a list): a model is
+                built with fixed values, a search is the job of the hyperparameter
+                optimization.
+        """
+        if isinstance(model_config, dict):
+            model_config = recommender_config_class(type(self))(**model_config)
+        if requires_hyperopt(model_config):
+            raise ValueError(f"{self.__class__.__name__} is built with fixed hyperparameters, "
+                             f"not search spaces (lists): search them with a hyperparameter "
+                             f"optimization (`meta.hyper_opt_alg`).")
+
         self._interactions = interactions
         self._side_info = side_info
         self._seed = seed
@@ -46,19 +69,19 @@ class AbstractRecommender(ABC):
         self._num_users, self._num_items = interactions.dims
         self.transactions = interactions.transactions
 
-        self.logger = logging.get_logger_model(self.__class__.__name__, pylog.DEBUG)
+        self.logger = logging.get_logger_model(self.__class__.__name__)
 
-        self.reader = Reader(self.logger)
-        self.writer = Writer(self.logger)
+        self.reader = Reader()
+        self.writer = Writer()
 
-        self.model_config = params
+        self.model_config = model_config
         self.params_list = []
 
         # The evaluation variant `predict` scores as (`set_eval_variant`); None for the model itself
         self.eval_variant: Optional[str] = None
 
         self.set_seed(seed)
-        self.set_params(params)
+        self.set_params(self.model_config)
 
         missing = [
             name for name in self.loaders if self._side_info is None or name not in self._side_info
@@ -105,6 +128,11 @@ class AbstractRecommender(ABC):
         return self.__class__.__name__
 
     @property
+    def seed(self) -> int:
+        """The random seed the model was built with."""
+        return self._seed
+
+    @property
     def name_param(self):
         """The name of the model with all it's parameters."""
         name = ""
@@ -115,6 +143,61 @@ class AbstractRecommender(ABC):
             else:
                 name += f"_{ann}={value}"
         return name
+
+    @property
+    def run_name(self) -> str:
+        """The name of the trained model, which its output files (weights,
+        recommendations) and results carry: its name, its seed, epochs and batch sizes,
+        its hyperparameters."""
+        model_config = self.model_config
+        base = "_".join(
+            str(k) + "=" + str(v).replace(".", "$")
+            for k, v in {
+                "seed": self.seed,
+                "epochs": model_config.epochs,
+                "batch_size": model_config.batch_size,
+                "eval_batch_size": model_config.eval_batch_size or model_config.batch_size
+            }.items()
+        )
+        return self.name + f"_{base}" + self.name_param
+
+    def checkpoint(self) -> Dict[str, Any]:
+        """The checkpoint of the model, as Elliot writes it: its state
+        (`get_model_state()`) with the public ids of the users and items it was trained
+        on, so that `load_checkpoint` can check that they index the same rows.
+
+        Returns:
+            Dict[str, Any]: The checkpoint.
+        """
+        users, items = getattr(self, "_users", None), getattr(self, "_items", None)
+        if users is None or items is None:
+            return self.get_model_state()
+        # Python values only, which torch loads with `weights_only` (numpy scalars it refuses)
+        return {"state": self.get_model_state(), "users": np.asarray(users).tolist(), "items": np.asarray(items).tolist()}
+
+    def load_checkpoint(self, checkpoint: Dict[str, Any], source: str = "the checkpoint"):
+        """Take the state of a checkpoint (`checkpoint`), once checked that it was
+        trained on the same users and items, in the same order: otherwise its rows
+        would score other users and items. A bare state (written without the ids) is
+        loaded as it is.
+
+        Args:
+            checkpoint (Dict[str, Any]): The checkpoint.
+            source (str): Where the checkpoint comes from, for the error message.
+
+        Raises:
+            ValueError: If the checkpoint was trained on other users or items.
+        """
+        if isinstance(checkpoint, dict) and set(checkpoint) == frozenset({"state", "users", "items"}):
+            for kind, ids in (("users", getattr(self, "_users", None)), ("items", getattr(self, "_items", None))):
+                if ids is not None and list(checkpoint[kind]) != np.asarray(ids).tolist():
+                    raise ValueError(
+                        f"{source} was trained on other {kind} than {self.name} on this fold: load "
+                        f"weights trained on the same data, filtering and splitting (validation "
+                        f"splitting included, since a model is trained without its validation set)."
+                    )
+            checkpoint = checkpoint["state"]
+        self.set_model_state(checkpoint)
 
     @abstractmethod
     def set_seed(self, seed: int):
@@ -149,7 +232,7 @@ class AbstractRecommender(ABC):
     def eval_variants(self) -> List[str]:
         """The names of the variants of the model evaluated, besides the model itself,
         at every evaluation (e.g. the model under an adversarial perturbation). The
-        trainer evaluates each after `set_eval_variant(name)`, then calls
+        evaluator scores each after `set_eval_variant(name)`, then calls
         `set_eval_variant(None)`.
 
         Returns:
@@ -232,14 +315,14 @@ class NumpyRecommender(AbstractRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         side_info: Optional[FoldSideInfo] = None,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, side_info, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, side_info, *args, **kwargs)
         self.modules = []
         self.bias = []
         self.params_to_save = []
@@ -262,8 +345,20 @@ class NumpyRecommender(AbstractRecommender):
             # Of a matrix built if it fits in memory, the matrix built (None if not)
             if isinstance(value, LazyRows):
                 value = value.matrix
-            # Sparse matrices are stored as torch tensors, loadable with `weights_only=True`
-            if sp.issparse(value):
+            # Arrays and sparse matrices are stored as torch tensors, numpy scalars as
+            # Python ones: loadable with `weights_only=True`, as numpy objects are not
+            if isinstance(value, np.generic):
+                value = value.item()
+            elif isinstance(value, np.ndarray) and value.dtype != object:
+                value = torch.from_numpy(value)
+            elif sp.issparse(value) and value.nnz == 0:
+                # An empty CSR tensor fails torch's checks on loading: an empty COO does not
+                value = torch.sparse_coo_tensor(
+                    torch.zeros((2, 0), dtype=torch.int64),
+                    torch.zeros(0, dtype=torch.from_numpy(np.empty(0, dtype=value.dtype)).dtype),
+                    size=value.shape
+                )
+            elif sp.issparse(value):
                 value = value.tocsr()
                 value = torch.sparse_csr_tensor(
                     torch.from_numpy(value.indptr),
@@ -283,6 +378,11 @@ class NumpyRecommender(AbstractRecommender):
                     (v.values().numpy(), v.col_indices().numpy(), v.crow_indices().numpy()),
                     shape=tuple(v.shape)
                 )
+            elif isinstance(v, Tensor) and v.layout == torch.sparse_coo:
+                row, col = v.coalesce().indices().numpy()
+                v = sp.csr_matrix((v.coalesce().values().numpy(), (row, col)), shape=tuple(v.shape))
+            elif isinstance(v, Tensor):
+                v = v.numpy()
             current = getattr(self, k, None)
             if isinstance(current, LazyRows):
                 current.matrix = v
@@ -321,14 +421,14 @@ class TraditionalRecommender(NumpyRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         side_info: Optional[FoldSideInfo] = None,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, side_info, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, side_info, *args, **kwargs)
         self.similarity_matrix = None
         self._train = self._interactions.sparse_ratings
         self._implicit_train = self._interactions.sparse
@@ -366,14 +466,14 @@ class TorchRecommender(nn.Module, AbstractRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         side_info: Optional[FoldSideInfo] = None,
         *args,
         **kwargs
     ):
-        AbstractRecommender.__init__(self, params, seed, interactions, side_info, *args, **kwargs)
+        AbstractRecommender.__init__(self, model_config, seed, interactions, side_info, *args, **kwargs)
         super(TorchRecommender, self).__init__()
         self.bias = []
         self._device = get_device()
@@ -552,14 +652,14 @@ class ContextRecommender(TorchRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         side_info: FoldSideInfo,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, side_info, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, side_info, *args, **kwargs)
 
         # The fields: the user and the item, then the features of the loaders
         user_fields = [sp.identity(self._num_users, dtype=np.float32, format="csr")]
@@ -678,7 +778,7 @@ class SequentialRecommender(TorchRecommender):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         sessions: Sessions,
@@ -686,9 +786,9 @@ class SequentialRecommender(TorchRecommender):
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, side_info, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, side_info, *args, **kwargs)
         self._sessions = sessions
-        self._session_strategy = params.meta.session_strategy
+        self._session_strategy = self.model_config.meta.session_strategy
 
     def get_training_dataloader(self, batch_size):
         sampler_name = self._check_sampler(
@@ -955,14 +1055,14 @@ class KnowledgeAwareMixin(ABC):
 
     def __init__(
         self,
-        params: RecommenderConfig,
+        model_config: RecommenderConfig,
         seed: int,
         interactions: Interactions,
         side_info: FoldSideInfo,
         *args,
         **kwargs
     ):
-        super().__init__(params, seed, interactions, side_info, *args, **kwargs)
+        super().__init__(model_config, seed, interactions, side_info, *args, **kwargs)
 
         # The device of the KG tensors: the model's, CPU for numpy models
         self._kg_device = getattr(self, "_device", torch.device("cpu"))

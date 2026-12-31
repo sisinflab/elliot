@@ -18,7 +18,6 @@ from .content_based import VSM
 from .algebric import SlopeOne
 from .adversarial import AMF
 from .gan import IRGAN
-from .generic import ProxyRecommender
 
 from .base_recommender import (
     AbstractRecommender,
